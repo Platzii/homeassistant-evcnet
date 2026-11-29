@@ -197,7 +197,7 @@ class EvcNetChargingSwitch(CoordinatorEntity[EvcNetCoordinator], SwitchEntity):
     def available(self) -> bool:
         """Return if entity is available."""
         # Entity is available if we have data for this spot
-        return self._spot_id in self.coordinator.data
+        return super().available and self._spot_id in self.coordinator.data
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Start charging."""
