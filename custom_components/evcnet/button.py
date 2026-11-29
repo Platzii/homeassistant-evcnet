@@ -6,6 +6,7 @@ from typing import Any
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -102,9 +103,8 @@ class EvcNetButtonBase(CoordinatorEntity[EvcNetCoordinator], ButtonEntity):
             await self.coordinator.async_request_refresh()
 
         except Exception as err:
-            _LOGGER.error("Failed to execute %s: %s", self._button_type, err, exc_info=True)
-            # Force refresh even on error
             await self.coordinator.async_request_refresh()
+            raise HomeAssistantError(f"Failed to execute {self._button_type}: {err}") from err
 
 
 class EvcNetRefreshStatusButton(EvcNetButtonBase):

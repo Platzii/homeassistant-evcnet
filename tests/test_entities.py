@@ -121,3 +121,35 @@ async def test_button_press_calls_api_with_channel(tmp_path):
     coordinator.client.soft_reset.assert_awaited_once_with("42", "1")
     await by_id["42_refresh_status"].async_press()
     coordinator.client.get_status.assert_awaited_once_with("42")
+
+
+async def test_failures_are_raised_not_swallowed(tmp_path):
+    from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+
+    coordinator, entities = await _entities(tmp_path)
+    switch.ACTION_SETTLE_DELAY_SEC = button.ACTION_SETTLE_DELAY_SEC = 0
+    coordinator.async_request_refresh = AsyncMock()
+    coordinator.client = Mock(stop_charging=AsyncMock(side_effect=RuntimeError("portal down")),
+                              hard_reset=AsyncMock(side_effect=RuntimeError("portal down")),
+                              start_charging=AsyncMock())
+    by_id = {e.unique_id: e for e in entities}
+    with pytest.raises(HomeAssistantError, match="portal down"):
+        await by_id["42_charging"].async_turn_off()
+    with pytest.raises(HomeAssistantError, match="portal down"):
+        await by_id["42_hard_reset"].async_press()
+    assert coordinator.async_request_refresh.await_count == 2  # still refreshed
+    sw = by_id["42_charging"]
+    sw._card_id = None
+    coordinator.data["42"]["status"][0][0]["CARDID"] = None
+    with pytest.raises(ServiceValidationError):
+        await sw.async_turn_on()
+    coordinator.client.start_charging.assert_not_awaited()
+
+
+@pytest.mark.parametrize("data,options,expected", [
+    ({"card_id": "SETUP"}, {}, "SETUP"),                       # options never saved
+    ({"card_id": "SETUP"}, {"card_id": "OPT"}, "OPT"),         # options win
+    ({"card_id": "SETUP"}, {"max_channels": 1}, None),         # cleared in options
+])
+def test_card_id_setting_precedence(data, options, expected):
+    assert switch._setting(Mock(data=data, options=options), "card_id") == expected

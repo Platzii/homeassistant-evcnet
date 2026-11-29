@@ -181,17 +181,17 @@ class EvcNetOptionsFlowHandler(config_entries.OptionsFlow):
 
         # Create options schema with current values
         current_options = dict(self.config_entry.options)
+        # Show the values in effect: saved options, else the values from the initial setup.
+        current = current_options or self.config_entry.data
         options_schema = vol.Schema(
             {
                 vol.Optional(
                     CONF_CARD_ID,
-                    default=self.config_entry.data.get(CONF_CARD_ID, ""),
-                    description={"suggested_value": ""}
+                    description={"suggested_value": current.get(CONF_CARD_ID, "")},
                 ): str,
                 vol.Optional(
                     CONF_CUSTOMER_ID,
-                    default=self.config_entry.data.get(CONF_CUSTOMER_ID, ""),
-                    description={"suggested_value": ""}
+                    description={"suggested_value": current.get(CONF_CUSTOMER_ID, "")},
                 ): str,
                 vol.Optional(
                     CONF_MAX_CHANNELS,

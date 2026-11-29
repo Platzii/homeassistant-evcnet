@@ -6,6 +6,7 @@ from typing import Any
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -44,6 +45,12 @@ async def async_setup_entry(
             coordinator.entities[ch_switch._attr_unique_id] = ch_switch
 
     async_add_entities(entities)
+
+
+def _setting(entry: ConfigEntry, key: str) -> str | None:
+    """Options override setup data once saved, so clearing a field in options clears it."""
+    source = entry.options if entry.options else entry.data
+    return source.get(key) or None
 
 
 class EvcNetChargingSwitch(CoordinatorEntity[EvcNetCoordinator], SwitchEntity):
@@ -90,23 +97,12 @@ class EvcNetChargingSwitch(CoordinatorEntity[EvcNetCoordinator], SwitchEntity):
             "sw_version": spot_info.get("SOFTWARE_VERSION"),
         }
 
-        # Store customer and card IDs for starting transactions
-        # Priority: 1) Options, 2) Config entry, 3) Auto-detected from API
-        self._customer_id = entry.options.get(CONF_CUSTOMER_ID) or entry.data.get(CONF_CUSTOMER_ID)
-        self._card_id = entry.options.get(CONF_CARD_ID) or entry.data.get(CONF_CARD_ID)
-
-        # Try to extract card_id from current data if not manually configured
+        # Customer and card IDs for starting transactions: options (once saved) win,
+        # otherwise the values from the initial setup; card ID falls back to auto-detection.
+        self._customer_id = _setting(entry, CONF_CUSTOMER_ID)
+        self._card_id = _setting(entry, CONF_CARD_ID)
         if not self._card_id:
             self._extract_card_id_from_data()
-
-        if self._card_id:
-            source = "options" if entry.options.get(CONF_CARD_ID) else ("config" if entry.data.get(CONF_CARD_ID) else "auto-detected")
-            _LOGGER.info(
-                "Card ID configured for spot %s: %s (source: %s)",
-                spot_id,
-                self._card_id,
-                source
-            )
 
     def _extract_card_id_from_data(self) -> None:
         """Extract card_id from coordinator data (from this switch's channel)."""
@@ -115,7 +111,7 @@ class EvcNetChargingSwitch(CoordinatorEntity[EvcNetCoordinator], SwitchEntity):
 
         if status_info and not self._card_id and "CARDID" in status_info and status_info["CARDID"]:
             self._card_id = status_info["CARDID"]
-            _LOGGER.info("Auto-detected card_id: %s for spot %s", self._card_id, self._spot_id)
+            _LOGGER.debug("Auto-detected card ID for spot %s", self._spot_id)
 
     def _is_valid_status_data(self, status: list) -> bool:
         """Validate status data structure."""
@@ -199,95 +195,43 @@ class EvcNetChargingSwitch(CoordinatorEntity[EvcNetCoordinator], SwitchEntity):
         # Entity is available if we have data for this spot
         return super().available and self._spot_id in self.coordinator.data
 
+    def _channel(self) -> str:
+        spot_info = self.coordinator.data.get(self._spot_id, {}).get("info", {})
+        return str(self._channel_override or spot_info.get("CHANNEL", "1"))
+
+    async def _run(self, description: str, call) -> None:
+        """Run a portal action, refresh, and surface failures to the caller."""
+        try:
+            await call
+            await asyncio.sleep(ACTION_SETTLE_DELAY_SEC)
+        except Exception as err:
+            raise HomeAssistantError(f"Failed to {description}: {err}") from err
+        finally:
+            await self.coordinator.async_request_refresh()
+
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Start charging."""
-        try:
-            # Get card_id from kwargs (action call) or use configured/default card
-            card_id = kwargs.get("card_id") or self._card_id
-
-            # If we don't have card_id, we need to get it from the user
-            if not card_id:
-                _LOGGER.error(
-                    "Cannot start charging: card_id not available for spot %s. "
-                    "Please reconfigure the integration and provide your RFID card ID, "
-                    "or start a charging session manually once to auto-detect it, "
-                    "or call the action with a card_id parameter.",
-                    self._spot_id
-                )
-                return
-
-            # Use empty string for customer_id if None (the API seems to accept this)
-            customer_id = str(self._customer_id) if self._customer_id else ""
-
-            # Get the channel number from spot info
-            spot_data = self.coordinator.data.get(self._spot_id, {})
-            spot_info = spot_data.get("info", {})
-            channel = str(self._channel_override or spot_info.get("CHANNEL", "1"))
-
-            _LOGGER.info(
-                "Starting charging for spot %s on channel %s with card %s (customer: %s)",
-                self._spot_id,
-                channel,
-                card_id,
-                customer_id or "none"
+        card_id = kwargs.get("card_id") or self._card_id
+        if not card_id:
+            raise ServiceValidationError(
+                f"Cannot start charging on spot {self._spot_id}: no RFID card ID. "
+                "Set it in the integration options, pass card_id to the action, "
+                "or start a session with your card once to auto-detect it."
             )
-
-            await self.coordinator.client.start_charging(
-                self._spot_id,
-                customer_id,
-                card_id,
-                channel
-            )
-
-            # Wait a bit for the charging station to process the command
-            # before refreshing the status
-            await asyncio.sleep(ACTION_SETTLE_DELAY_SEC)
-
-            # Force a refresh to get the new state
-            await self.coordinator.async_request_refresh()
-
-            # Also update this entity to reflect the change
-            self.async_write_ha_state()
-
-        except Exception as err:
-            _LOGGER.error("Failed to start charging: %s", err, exc_info=True)
-
-            # Force refresh even on error to get accurate state
-            await self.coordinator.async_request_refresh()
-
-            # Also update this entity to reflect the change
-            self.async_write_ha_state()
+        channel = self._channel()
+        _LOGGER.info("Starting charging for spot %s on channel %s", self._spot_id, channel)
+        await self._run(
+            "start charging",
+            self.coordinator.client.start_charging(
+                self._spot_id, str(self._customer_id or ""), card_id, channel
+            ),
+        )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Stop charging."""
-        try:
-            spot_data = self.coordinator.data.get(self._spot_id, {})
-            spot_info = spot_data.get("info", {})
-            # Prefer override channel
-            channel = str(self._channel_override or spot_info.get("CHANNEL", "1"))
-
-            _LOGGER.info("Stopping charging for spot %s on channel %s", self._spot_id, channel)
-
-            await self.coordinator.client.stop_charging(self._spot_id, channel)
-
-            # Wait a bit for the charging station to process the command
-            # before refreshing the status
-            await asyncio.sleep(ACTION_SETTLE_DELAY_SEC)
-
-            # Force a refresh to get the new state
-            await self.coordinator.async_request_refresh()
-
-            # Also update this entity to reflect the change
-            self.async_write_ha_state()
-
-        except Exception as err:
-            _LOGGER.error("Failed to stop charging: %s", err)
-
-            # Force refresh even on error to get accurate state
-            await self.coordinator.async_request_refresh()
-
-            # Also update this entity to reflect the change
-            self.async_write_ha_state()
+        channel = self._channel()
+        _LOGGER.info("Stopping charging for spot %s on channel %s", self._spot_id, channel)
+        await self._run("stop charging", self.coordinator.client.stop_charging(self._spot_id, channel))
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
