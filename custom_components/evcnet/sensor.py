@@ -241,6 +241,30 @@ def convert_energy_to_kwh(value: float, unit: str) -> float:
         return 0.0
 
 
+def format_log_as_markdown(entries: list[dict[str, Any]], max_rows: int = 50) -> str:
+    """Create a plain Markdown table similar to the portal view (no HTML tags)."""
+    rows: list[str] = []
+    header = "| Date | Notification | Power (kW) | Energy (kWh) | Time | Card | Client | Details |\n|---|---|---:|---:|---|---|---|---|"
+    rows.append(header)
+    for entry in entries[:max_rows]:
+        date = entry.get("LOG_DATE") or ""
+        note = entry.get("NOTIFICATION") or ""
+        power = entry.get("MOM_POWER_KW")
+        energy = entry.get("TRANS_ENERGY_DELIVERED_KWH")
+        time = entry.get("TRANSACTION_TIME_H_M") or ""
+        card_id = entry.get("CARDID") or ""
+        client = entry.get("CUSTOMER_NAME") or ""
+        details = entry.get("EVENT_DATA") or ""
+
+        power_str = f"{power:.3f}" if isinstance(power, (int, float)) else (str(power) if power is not None else "")
+        energy_str = f"{energy:.3f}" if isinstance(energy, (int, float)) else (str(energy) if energy is not None else "")
+
+        row = f"| {date} | {note} | {power_str} | {energy_str} | {time} | {card_id} | {client} | {details} |"
+        rows.append(row)
+
+    return "\n".join(rows)
+
+
 def _get_channel_status_info(spot_data: dict[str, Any], channel: int) -> dict[str, Any] | None:
     """Return the status dict for the given channel (1-based) from spot_data, or None.
 
@@ -504,7 +528,7 @@ class EvcNetSensor(CoordinatorEntity[EvcNetCoordinator], SensorEntity):
                     {
                         "log_entries": log_entries,
                         "log_rows": summarize_log_rows(log_entries),
-                        "log_markdown": self._format_log_as_markdown(log_entries),
+                        "log_markdown": format_log_as_markdown(log_entries),
                     }
                 )
         # Last log sensors: only latest-entry fields (no full list/markdown)
@@ -529,30 +553,6 @@ class EvcNetSensor(CoordinatorEntity[EvcNetCoordinator], SensorEntity):
 
         # Remove None values
         return {k: v for k, v in attributes.items() if v is not None}
-
-    def _format_log_as_markdown(self, entries: list[dict[str, Any]], max_rows: int = 50) -> str:
-        """Create a plain Markdown table similar to the portal view (no HTML tags)."""
-        rows: list[str] = []
-        header = "| Date | Notification | Power (kW) | Energy (kWh) | Time | Card | Client | Details |\n|---|---|---:|---:|---|---|---|---|"
-        rows.append(header)
-        for entry in entries[:max_rows]:
-            date = entry.get("LOG_DATE") or ""
-            note = entry.get("NOTIFICATION") or ""
-            power = entry.get("MOM_POWER_KW")
-            energy = entry.get("TRANS_ENERGY_DELIVERED_KWH")
-            time = entry.get("TRANSACTION_TIME_H_M") or ""
-            card_id = entry.get("CARDID") or ""
-            client = entry.get("CUSTOMER_NAME") or ""
-            details = entry.get("EVENT_DATA") or ""
-
-            power_str = f"{power:.3f}" if isinstance(power, (int, float)) else (str(power) if power is not None else "")
-            energy_str = f"{energy:.3f}" if isinstance(energy, (int, float)) else (str(energy) if energy is not None else "")
-
-            row = f"| {date} | {note} | {power_str} | {energy_str} | {time} | {card_id} | {client} | {details} |"
-            rows.append(row)
-
-        return "\n".join(rows)
-
 
 class EvcNetChannelSensor(CoordinatorEntity[EvcNetCoordinator], SensorEntity):
     """Representation of a channel-specific EVC-net sensor."""
@@ -662,7 +662,7 @@ class EvcNetChannelSensor(CoordinatorEntity[EvcNetCoordinator], SensorEntity):
                     {
                         "log_entries": log_entries,
                         "log_rows": summarize_log_rows(log_entries),
-                        "log_markdown": self._format_log_as_markdown(log_entries),
+                        "log_markdown": format_log_as_markdown(log_entries),
                     }
                 )
         # Last log sensors: only latest-entry fields (no full list/markdown)
