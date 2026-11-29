@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [1.1.0-beta.1] - 2026-11-21
+## [1.1.0] - 2026-11-29
 
 🙏 A big thank you to @mcostantini70 for the email two-factor authentication implementation (#39), to @bartj12 for testing and fixing the NL login flow, and to @stista-HA for the trusted-device idea (#46).
 
@@ -19,6 +19,7 @@ All notable changes to this project will be documented in this file.
 - Session time sensor failed for sessions longer than a day (e.g. `1d03:09`) (#29).
 - Total energy sensor now updates within 5 minutes instead of up to an hour (#24).
 - Adding an already configured account now shows "already configured" instead of an unknown error.
+- The charging switch and buttons now become unavailable when updates fail, instead of showing stale data (#49).
 
 ### Changed
 - Each config entry uses its own HTTP session and cookie jar instead of Home Assistant's shared session.
