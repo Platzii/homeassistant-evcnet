@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.1-beta.1] - 2026-11-29
+
+### Fixed
+- Log summary sensor failed on charging stations with multiple channels.
+- Failed actions (start/stop charging, buttons, `evcnet.*` actions) are now reported as errors in the UI and automations instead of only being logged; starting without a card ID shows a clear message.
+- The options form now shows the card and customer ID in effect, and clearing a field actually clears it.
+- Card ID is no longer logged at info level.
+- Changing options no longer relies on an update listener, which stops working in Home Assistant 2026.12.
+
+### Changed
+- Requires Home Assistant 2025.8 or newer.
+- Internal cleanup: shared base entity, simpler buttons and actions, more tests. Entity IDs, names and actions are unchanged.
+
 ## [1.1.0] - 2026-11-29
 
 🙏 A big thank you to @mcostantini70 for the email two-factor authentication implementation (#39), to @bartj12 for testing and fixing the NL login flow, and to @stista-HA for the trusted-device idea (#46).
