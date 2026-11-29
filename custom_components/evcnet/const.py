@@ -18,15 +18,6 @@ ACTION_SETTLE_DELAY_SEC = 3 # Seconds to wait after start/stop/action before ref
 LOGIN_ENDPOINT = "/Login/Login"
 AJAX_ENDPOINT = "/api/ajax"
 
-# Attribute names
-ATTR_RECHARGE_SPOT_ID = "recharge_spot_id"
-ATTR_CHANNEL = "channel"
-ATTR_STATUS = "status"
-ATTR_POWER = "power"
-ATTR_ENERGY = "energy"
-ATTR_CUSTOMER_ID = "customer_id"
-ATTR_CARD_ID = "card_id"
-
 # Status flags for bitwise operations
 # Status1 flags (upper 32 bits)
 CHARGESPOT_STATUS1_FLAGS = {

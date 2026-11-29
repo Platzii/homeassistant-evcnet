@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import frame
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.evcnet import config_flow, session
@@ -27,6 +28,7 @@ DATA = {"base_url": "https://test.evc-net.com", "username": "test@example.invali
 async def flow(tmp_path, monkeypatch):
     result = config_flow.EvcNetConfigFlow()
     result.hass = HomeAssistant(str(tmp_path))
+    frame.async_setup(result.hass)  # required by config entry helpers since HA 2026.x
     result.hass.config_entries = Mock()
     result.context = {"source": "user"}
     result.handler = "evcnet"
@@ -60,7 +62,7 @@ async def test_new_flow_otp_and_optional_card(flow):
 
 async def test_reauth_keeps_entry_and_saved_password(flow):
     result, client, save = flow
-    entry = Mock(data={**DATA, "card_id": "existing-card"}, entry_id="existing")
+    entry = Mock(data={**DATA, "card_id": "existing-card"}, entry_id="existing", update_listeners=[])
     result._get_reauth_entry = Mock(return_value=entry)
     result.context = {"source": "reauth", "entry_id": "existing"}
     step = await result.async_step_reauth(entry.data)
@@ -80,7 +82,7 @@ async def test_reauth_keeps_entry_and_saved_password(flow):
 
 async def test_reconfigure_uses_otp(flow):
     result, client, _ = flow
-    entry = Mock(data=DATA, entry_id="existing")
+    entry = Mock(data=DATA, entry_id="existing", update_listeners=[])
     result._get_reconfigure_entry = Mock(return_value=entry)
     result.context = {"source": "reconfigure", "entry_id": "existing"}
     step = await result.async_step_reconfigure({**DATA, "password": "replacement"})
@@ -215,13 +217,13 @@ async def test_login_exposes_specific_safe_error(flow, caplog):
 
 
 async def test_switch_and_button_unavailable_when_update_fails(tmp_path):
-    from custom_components.evcnet.button import EvcNetSoftResetButton
+    from custom_components.evcnet.button import BUTTONS, EvcNetButton
     from custom_components.evcnet.switch import EvcNetChargingSwitch
 
     coordinator = EvcNetCoordinator(HomeAssistant(str(tmp_path)), Mock())
     coordinator.data = {"42": {"info": {}, "status": [], "log": [], "channels": {}}}
     entry = Mock(data={}, options={})
-    entities = [EvcNetChargingSwitch(coordinator, "42", entry), EvcNetSoftResetButton(coordinator, "42")]
+    entities = [EvcNetChargingSwitch(coordinator, "42", entry), EvcNetButton(coordinator, "42", BUTTONS[1])]
     coordinator.last_update_success = True
     assert all(e.available for e in entities)
     coordinator.last_update_success = False

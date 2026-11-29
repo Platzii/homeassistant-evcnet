@@ -1,19 +1,33 @@
 """Config, email OTP, reauthentication and options flows for EVC-net."""
 import asyncio
 import logging
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlparse
 
 import aiohttp
 import voluptuous as vol
 from homeassistant import config_entries
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlowResult,
+    OptionsFlow,
+    OptionsFlowWithReload,
+)
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
-from homeassistant.data_entry_flow import FlowResult
 
-from .api import ApiError, AuthenticationError, InvalidOtp, TwoFactorRequired
+from .api import (
+    ApiError,
+    AuthenticationError,
+    EvcNetApiClient,
+    InvalidOtp,
+    TwoFactorRequired,
+)
 from .const import (
     CONF_BASE_URL,
+    CONF_CARD_ID,
+    CONF_CUSTOMER_ID,
     CONF_MAX_CHANNELS,
     DEFAULT_BASE_URL,
     DEFAULT_MAX_CHANNELS,
@@ -22,11 +36,10 @@ from .const import (
 from .session import create_client
 
 _LOGGER = logging.getLogger(__name__)
-CONF_CARD_ID = "card_id"
-CONF_CUSTOMER_ID = "customer_id"
 
 
-def validate_url(url):
+def validate_url(url: str) -> bool:
+    """Accept an http(s) origin without credentials, path, query or fragment."""
     try:
         parsed = urlparse(url)
         return (parsed.scheme in ("http", "https") and bool(parsed.hostname)
@@ -40,11 +53,11 @@ class EvcNetConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Keep the challenge cookies and CSRF token in memory until OTP succeeds."""
     VERSION = 1
 
-    def __init__(self):
-        self._user_input = {}
-        self._client = None
+    def __init__(self) -> None:
+        self._user_input: dict[str, Any] = {}
+        self._client: EvcNetApiClient | None = None
         self._save = None
-        self._entry = None
+        self._entry: ConfigEntry | None = None
         self._mode = "user"
 
     def _close_client(self):
@@ -59,24 +72,24 @@ class EvcNetConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     @callback
-    def async_get_options_flow(config_entry):
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
         return EvcNetOptionsFlowHandler()
 
-    async def async_step_user(self, user_input=None):
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return await self._credentials("user", user_input)
 
-    async def async_step_reconfigure(self, user_input=None):
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         self._entry = self._get_reconfigure_entry()
         return await self._credentials("reconfigure", user_input)
 
-    async def async_step_reauth(self, entry_data):
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
         self._entry = self._get_reauth_entry()
         return await self.async_step_reauth_confirm()
 
-    async def async_step_reauth_confirm(self, user_input=None):
+    async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return await self._credentials("reauth_confirm", user_input)
 
-    async def _credentials(self, step, user_input):
+    async def _credentials(self, step: str, user_input: dict[str, Any] | None) -> ConfigFlowResult:
         self._mode = step
         errors = {}
         current = dict(self._entry.data) if self._entry else {}
@@ -121,7 +134,7 @@ class EvcNetConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             schema[vol.Required(CONF_PASSWORD)] = str
         return self.async_show_form(step_id=step, data_schema=vol.Schema(schema), errors=errors)
 
-    async def async_step_otp(self, user_input=None):
+    async def async_step_otp(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors = {}
         if self._client is None:
             return self.async_abort(reason="challenge_expired")
@@ -144,7 +157,7 @@ class EvcNetConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="otp", data_schema=vol.Schema({vol.Required("otp"): str}), errors=errors)
 
-    async def _finish_auth(self):
+    async def _finish_auth(self) -> ConfigFlowResult:
         # Neither the OTP nor the CSRF token is persisted.
         await self._save(self._client.export_cookies())
         self._close_client()
@@ -156,7 +169,7 @@ class EvcNetConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
         return await self.async_step_card_config()
 
-    async def async_step_card_config(self, user_input=None):
+    async def async_step_card_config(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             data = {**self._user_input, **user_input}
             for key in (CONF_CARD_ID, CONF_CUSTOMER_ID):
@@ -168,12 +181,12 @@ class EvcNetConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             vol.Optional(CONF_CARD_ID): str, vol.Optional(CONF_CUSTOMER_ID): str}))
 
 
-class EvcNetOptionsFlowHandler(config_entries.OptionsFlow):
+class EvcNetOptionsFlowHandler(OptionsFlowWithReload):
     """Handle options flow for EVC-net."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Manage the options."""
         if user_input is not None:
             # Update the config entry with new options
@@ -181,17 +194,17 @@ class EvcNetOptionsFlowHandler(config_entries.OptionsFlow):
 
         # Create options schema with current values
         current_options = dict(self.config_entry.options)
+        # Show the values in effect: saved options, else the values from the initial setup.
+        current = current_options or self.config_entry.data
         options_schema = vol.Schema(
             {
                 vol.Optional(
                     CONF_CARD_ID,
-                    default=self.config_entry.data.get(CONF_CARD_ID, ""),
-                    description={"suggested_value": ""}
+                    description={"suggested_value": current.get(CONF_CARD_ID, "")},
                 ): str,
                 vol.Optional(
                     CONF_CUSTOMER_ID,
-                    default=self.config_entry.data.get(CONF_CUSTOMER_ID, ""),
-                    description={"suggested_value": ""}
+                    description={"suggested_value": current.get(CONF_CUSTOMER_ID, "")},
                 ): str,
                 vol.Optional(
                     CONF_MAX_CHANNELS,
@@ -204,12 +217,4 @@ class EvcNetOptionsFlowHandler(config_entries.OptionsFlow):
         return self.async_show_form(
             step_id="init",
             data_schema=options_schema,
-            description_placeholders={
-                "info": (
-                    "Update your RFID card ID and customer ID. "
-                    "These are used to start charging sessions remotely. "
-                    "Leave blank to use auto-detected values. "
-                    "Set 'Max Channels' to create per-channel sensors and switches (keeps channel 1 names unchanged)."
-                )
-            },
         )

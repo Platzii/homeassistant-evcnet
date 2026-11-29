@@ -9,10 +9,11 @@ Home Assistant custom integration (HACS) `evcnet` for EV chargers managed via th
 - `session.py` – per-account cookie persistence in HA `Store` (`.storage/evcnet.session.<hash>`).
 - `coordinator.py` – `DataUpdateCoordinator`, polls every 30 s: `networkOverview` (spot list, cached), per spot `overview` + `totalUsage` + `log` per channel.
 - `config_flow.py` – steps `user` / `reconfigure` / `reauth_confirm` → `otp` → `card_config`; options flow (card id, customer id, max channels).
-- `sensor.py`, `switch.py` (charging on/off), `button.py` (reset/unlock/block/refresh) – entities. Unique IDs `"{spot_id}_{key}"` (+ channel suffix when max_channels > 1). **Never change unique IDs** – breaks users' history/automations.
-- `__init__.py` – setup/unload, service registration (`start_charging`, `stop_charging`, `refresh_status`, `soft_reset`, `hard_reset`, `unlock_connector`, `block`, `unblock`).
+- `entity.py` – `EvcNetEntity` base (device info, spot name, availability). `sensor.py`, `switch.py` (charging on/off per channel, also runs the actions), `button.py` (entity descriptions; reset/unlock/block/refresh) – entities. Unique IDs `"{spot_id}_{key}"` (+ channel suffix when max_channels > 1). **Never change unique IDs** – breaks users' history/automations.
+- `__init__.py` – setup/unload (coordinator in `entry.runtime_data`), actions registered once in `async_setup` (`start_charging`, `stop_charging`, `refresh_status`, `soft_reset`, `hard_reset`, `unlock_connector`, `block`, `unblock`); they target charging switches and raise `HomeAssistantError` on failure.
 - `const.py`, `services.yaml`, `translations/{en,nl}.json`, `manifest.json` (version lives here).
-- `tests/` – pytest, uses a local fake portal server.
+- `tests/` – pytest: fake portal server (`test_api.py`), flows/coordinator (`test_homeassistant.py`), entity unique-ID/name snapshot + behaviour (`test_entities.py`: must keep passing unchanged), parsing helpers.
+- Options changes reload via `OptionsFlowWithReload` (no update listener: HA 2026.12 breaks listener + `async_update_reload_and_abort`). Min HA in `hacs.json`.
 
 ## Portal API
 

@@ -407,142 +407,54 @@ class EvcNetApiClient:
 
         return await self._make_ajax_request(requests_payload)
 
-    async def start_charging(self, recharge_spot_id: str, customer_id: str, card_id: str, channel: str) -> dict[str, Any]:
-        """Start a charging session."""
-        requests_payload = {
+    async def _spot_action(self, action: str, recharge_spot_id: str, clicked: int = 0, **params: Any) -> Any:
+        """Run a RechargeSpotsAsyncService action (start/stop, resets, block, ...)."""
+        return await self._make_ajax_request({
             "0": {
                 "handler": "\\LMS\\EV\\AsyncServices\\RechargeSpotsAsyncService",
                 "method": "action",
                 "params": {
-                    "action": "StartTransaction",
+                    "action": action,
                     "rechargeSpotId": recharge_spot_id,
-                    "clickedButtonId": 0,
-                    "channel": channel,
-                    "customer": customer_id,
-                    "card": card_id
-                }
-            }
-        }
-
-        return await self._make_ajax_request(requests_payload)
-
-    async def stop_charging(self, recharge_spot_id: str, channel: str) -> dict[str, Any]:
-        """Stop a charging session."""
-        requests_payload = {
-            "0": {
-                "handler": "\\LMS\\EV\\AsyncServices\\RechargeSpotsAsyncService",
-                "method": "action",
-                "params": {
-                    "action": "StopTransaction",
-                    "rechargeSpotId": recharge_spot_id,
-                    "clickedButtonId": 0,
-                    "channel": channel
-                }
-            }
-        }
-
-        return await self._make_ajax_request(requests_payload)
-
-    async def get_status(self, recharge_spot_id: str) -> dict[str, Any]:
-        """Request fresh status from the charging spot (GetStatus action)."""
-        requests_payload = {
-            "0": {
-                "handler": "\\LMS\\EV\\AsyncServices\\RechargeSpotsAsyncService",
-                "method": "action",
-                "params": {
-                    "action": "GetStatus",
-                    "rechargeSpotId": recharge_spot_id,
-                    "clickedButtonId": 1,
+                    "clickedButtonId": clicked,
+                    **params,
                 },
             }
-        }
+        })
 
-        return await self._make_ajax_request(requests_payload)
+    async def start_charging(self, recharge_spot_id: str, customer_id: str, card_id: str, channel: str) -> Any:
+        """Start a charging session."""
+        return await self._spot_action(
+            "StartTransaction", recharge_spot_id, channel=channel, customer=customer_id, card=card_id
+        )
 
-    async def soft_reset(self, recharge_spot_id: str, channel: str) -> dict[str, Any]:
+    async def stop_charging(self, recharge_spot_id: str, channel: str) -> Any:
+        """Stop a charging session."""
+        return await self._spot_action("StopTransaction", recharge_spot_id, channel=channel)
+
+    async def get_status(self, recharge_spot_id: str) -> Any:
+        """Request fresh status from the charging spot (GetStatus action)."""
+        return await self._spot_action("GetStatus", recharge_spot_id, clicked=1)
+
+    async def soft_reset(self, recharge_spot_id: str, channel: str) -> Any:
         """Perform a soft reset on a charging station."""
-        requests_payload = {
-            "0": {
-                "handler": "\\LMS\\EV\\AsyncServices\\RechargeSpotsAsyncService",
-                "method": "action",
-                "params": {
-                    "action": "SoftReset",
-                    "rechargeSpotId": recharge_spot_id,
-                    "clickedButtonId": 0,
-                    "channel": channel
-                }
-            }
-        }
+        return await self._spot_action("SoftReset", recharge_spot_id, channel=channel)
 
-        return await self._make_ajax_request(requests_payload)
-
-    async def hard_reset(self, recharge_spot_id: str, channel: str) -> dict[str, Any]:
+    async def hard_reset(self, recharge_spot_id: str, channel: str) -> Any:
         """Perform a hard reset on a charging station."""
-        requests_payload = {
-            "0": {
-                "handler": "\\LMS\\EV\\AsyncServices\\RechargeSpotsAsyncService",
-                "method": "action",
-                "params": {
-                    "action": "HardReset",
-                    "rechargeSpotId": recharge_spot_id,
-                    "clickedButtonId": 0,
-                    "channel": channel
-                }
-            }
-        }
+        return await self._spot_action("HardReset", recharge_spot_id, channel=channel)
 
-        return await self._make_ajax_request(requests_payload)
-
-    async def unlock_connector(self, recharge_spot_id: str, channel: str) -> dict[str, Any]:
+    async def unlock_connector(self, recharge_spot_id: str, channel: str) -> Any:
         """Unlock the connector on a charging station."""
-        requests_payload = {
-            "0": {
-                "handler": "\\LMS\\EV\\AsyncServices\\RechargeSpotsAsyncService",
-                "method": "action",
-                "params": {
-                    "action": "UnlockConnector",
-                    "rechargeSpotId": recharge_spot_id,
-                    "clickedButtonId": 0,
-                    "channel": channel
-                }
-            }
-        }
+        return await self._spot_action("UnlockConnector", recharge_spot_id, channel=channel)
 
-        return await self._make_ajax_request(requests_payload)
-
-    async def block(self, recharge_spot_id: str, channel: str) -> dict[str, Any]:
+    async def block(self, recharge_spot_id: str, channel: str) -> Any:
         """Block a charging station."""
-        requests_payload = {
-            "0": {
-                "handler": "\\LMS\\EV\\AsyncServices\\RechargeSpotsAsyncService",
-                "method": "action",
-                "params": {
-                    "action": "Block",
-                    "rechargeSpotId": recharge_spot_id,
-                    "clickedButtonId": 0,
-                    "channel": channel
-                }
-            }
-        }
+        return await self._spot_action("Block", recharge_spot_id, channel=channel)
 
-        return await self._make_ajax_request(requests_payload)
-
-    async def unblock(self, recharge_spot_id: str, channel: str) -> dict[str, Any]:
+    async def unblock(self, recharge_spot_id: str, channel: str) -> Any:
         """Unblock a charging station."""
-        requests_payload = {
-            "0": {
-                "handler": "\\LMS\\EV\\AsyncServices\\RechargeSpotsAsyncService",
-                "method": "action",
-                "params": {
-                    "action": "Unblock",
-                    "rechargeSpotId": recharge_spot_id,
-                    "clickedButtonId": 0,
-                    "channel": channel
-                }
-            }
-        }
-
-        return await self._make_ajax_request(requests_payload)
+        return await self._spot_action("Unblock", recharge_spot_id, channel=channel)
 
     async def get_spot_log(
         self,
