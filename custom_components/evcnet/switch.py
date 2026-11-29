@@ -1,49 +1,43 @@
 """Switch platform for EVC-net."""
 import asyncio
 import logging
+from collections.abc import Awaitable
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     ACTION_SETTLE_DELAY_SEC,
-    CONF_CARD_ID,
-    CONF_CUSTOMER_ID,
-    DOMAIN,
     CHARGESPOT_STATUS1_FLAGS,
     CHARGESPOT_STATUS2_FLAGS,
+    CONF_CARD_ID,
+    CONF_CUSTOMER_ID,
 )
-from .coordinator import EvcNetCoordinator
+from .coordinator import EvcNetConfigEntry, EvcNetCoordinator
+from .entity import EvcNetEntity
+from .sensor import get_channel_status_info
 
 _LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: EvcNetConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up EVC-net switches."""
-    coordinator: EvcNetCoordinator = hass.data[DOMAIN][entry.entry_id]
-
+    """Set up one charging switch per channel."""
+    coordinator = entry.runtime_data
     entities = []
     for spot_id in coordinator.data:
-        # Get detected number of channels for this spot
-        detected_channels = coordinator.spot_channels.get(str(spot_id), 1)
-        # Use the larger of max_channels setting and detected channels
-        effective_max = max(getattr(coordinator, "max_channels", 1), detected_channels)
-        
-        # Create switches for all channels (1..effective_max)
-        for ch in range(1, effective_max + 1):
-            ch_switch = EvcNetChargingSwitch(coordinator, spot_id, entry, channel=ch)
-            entities.append(ch_switch)
-            coordinator.entities[ch_switch._attr_unique_id] = ch_switch
-
+        channels = max(coordinator.max_channels, coordinator.spot_channels.get(str(spot_id), 1))
+        for ch in range(1, channels + 1):
+            switch = EvcNetChargingSwitch(coordinator, spot_id, entry, channel=ch)
+            entities.append(switch)
+            coordinator.entities[switch.unique_id] = switch
     async_add_entities(entities)
 
 
@@ -53,8 +47,23 @@ def _setting(entry: ConfigEntry, key: str) -> str | None:
     return source.get(key) or None
 
 
-class EvcNetChargingSwitch(CoordinatorEntity[EvcNetCoordinator], SwitchEntity):
-    """Representation of a EVC-net charging switch."""
+def _is_charging(status_value: Any) -> bool:
+    """Decode the 64-bit hex status: charging = occupied without error conditions."""
+    hex_status = str(status_value).zfill(16)
+    status1 = int(hex_status[:8], 16)  # upper 32 bits
+    status2 = int(hex_status[8:], 16)  # lower 32 bits
+    if (
+        status1 & CHARGESPOT_STATUS1_FLAGS["NO_COMMUNICATION"]
+        or status1 & CHARGESPOT_STATUS1_FLAGS["FAULT"]
+        or status2 & CHARGESPOT_STATUS2_FLAGS["BLOCKED"]
+        or status2 & CHARGESPOT_STATUS2_FLAGS["FAULT"]
+    ):
+        return False
+    return bool(status2 & CHARGESPOT_STATUS2_FLAGS["OCCUPIED"])
+
+
+class EvcNetChargingSwitch(EvcNetEntity, SwitchEntity):
+    """Charging on/off for one channel of a charging spot."""
 
     _attr_icon = "mdi:ev-station"
 
@@ -63,143 +72,46 @@ class EvcNetChargingSwitch(CoordinatorEntity[EvcNetCoordinator], SwitchEntity):
         coordinator: EvcNetCoordinator,
         spot_id: str,
         entry: ConfigEntry,
-        channel: int | None = None,
+        channel: int = 1,
     ) -> None:
-        """Initialize the switch."""
-        super().__init__(coordinator)
-        self._spot_id = spot_id
-        self._entry = entry
-        self._channel_override = channel if channel and channel > 0 else None
-        # Unique ID: keep original for primary channel, add ch suffix for others
-        if self._channel_override and self._channel_override != 1:
-            self._attr_unique_id = f"{spot_id}_ch{self._channel_override}_charging"
-        else:
+        super().__init__(coordinator, spot_id)
+        self._channel_number = max(1, int(channel))
+        # Channel 1 keeps the original (pre multi-channel) unique ID and name: never change.
+        if self._channel_number == 1:
             self._attr_unique_id = f"{spot_id}_charging"
-
-        # Get spot info from coordinator data
-        spot_info = coordinator.data.get(spot_id, {}).get("info", {})
-
-        # Use NAME field, or fallback to spot ID
-        spot_name = spot_info.get("NAME")
-        if not spot_name or spot_name.strip() == "":
-            spot_name = f"Charge Spot {spot_id}"
-
-        # Name: keep original for primary channel, add 'Ch X' for others
-        if self._channel_override and self._channel_override != 1:
-            self._attr_name = f"{spot_name} Ch {self._channel_override} Charging"
+            self._attr_name = f"{self._spot_name} Charging"
         else:
-            self._attr_name = f"{spot_name} Charging"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, spot_id)},
-            "name": spot_name,
-            "manufacturer": "Last Mile Solutions",
-            "model": "EVC-net Charging Station",
-            "sw_version": spot_info.get("SOFTWARE_VERSION"),
-        }
-
-        # Customer and card IDs for starting transactions: options (once saved) win,
-        # otherwise the values from the initial setup; card ID falls back to auto-detection.
+            self._attr_unique_id = f"{spot_id}_ch{self._channel_number}_charging"
+            self._attr_name = f"{self._spot_name} Ch {self._channel_number} Charging"
         self._customer_id = _setting(entry, CONF_CUSTOMER_ID)
         self._card_id = _setting(entry, CONF_CARD_ID)
-        if not self._card_id:
-            self._extract_card_id_from_data()
+        self._detect_card_id()
 
-    def _extract_card_id_from_data(self) -> None:
-        """Extract card_id from coordinator data (from this switch's channel)."""
-        spot_data = self.coordinator.data.get(self._spot_id, {})
-        status_info = self._get_status_info_for_channel(spot_data)
+    @property
+    def _status_info(self) -> dict[str, Any]:
+        return get_channel_status_info(self.spot_data, self._channel_number) or {}
 
-        if status_info and not self._card_id and "CARDID" in status_info and status_info["CARDID"]:
-            self._card_id = status_info["CARDID"]
+    def _detect_card_id(self) -> None:
+        """Use the card of the current/last session when none is configured."""
+        if not self._card_id and (card := self._status_info.get("CARDID")):
+            self._card_id = card
             _LOGGER.debug("Auto-detected card ID for spot %s", self._spot_id)
 
-    def _is_valid_status_data(self, status: list) -> bool:
-        """Validate status data structure."""
-        return (isinstance(status, list) and
-                len(status) > 0 and
-                isinstance(status[0], list) and
-                len(status[0]) > 0)
-
-    def _get_status_info_for_channel(self, spot_data: dict[str, Any]) -> dict[str, Any] | None:
-        """Return the status info dict for this switch's channel, or None if not available.
-
-        status[0] is the list of channels (index 0 = channel 1, index 1 = channel 2).
-        """
-        status = spot_data.get("status", [])
-        if not self._is_valid_status_data(status):
-            return None
-        channel_index = (self._channel_override or 1) - 1
-        channels_list = status[0]
-        if channel_index < 0 or channel_index >= len(channels_list):
-            return None
-        return channels_list[channel_index]
-
-    def _parse_status_flags(self, status_value: int) -> tuple[int, int]:
-        """Parse status value into two 32-bit integers."""
-        hex_status = str(status_value).zfill(16)
-        status1 = int(hex_status[0:8], 16)  # First 8 hex chars (upper 32 bits)
-        status2 = int(hex_status[8:], 16)   # Last 8 hex chars (lower 32 bits)
-        return status1, status2
-
-    def _has_error_conditions(self, status1: int, status2: int) -> bool:
-        """Check for error conditions that prevent charging."""
-        # Check for no communication (highest priority)
-        if status1 & CHARGESPOT_STATUS1_FLAGS["NO_COMMUNICATION"]:
-            return True
-
-        # Check if blocked
-        if status2 & CHARGESPOT_STATUS2_FLAGS["BLOCKED"]:
-            return True
-
-        # Check for fault conditions
-        if (status1 & CHARGESPOT_STATUS1_FLAGS["FAULT"] or
-            status2 & CHARGESPOT_STATUS2_FLAGS["FAULT"]):
-            return True
-
-        return False
-
-    def _is_charging_active(self, status2: int) -> bool:
-        """Check if charging is currently active."""
-        return bool(status2 & CHARGESPOT_STATUS2_FLAGS["OCCUPIED"])
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._detect_card_id()
+        super()._handle_coordinator_update()
 
     @property
     def is_on(self) -> bool:
         """Return true if charging is active for this channel."""
-        # Try to extract card_id from current data if not in config
-        if not self._card_id:
-            self._extract_card_id_from_data()
-
-        spot_data = self.coordinator.data.get(self._spot_id, {})
-        status_info = self._get_status_info_for_channel(spot_data)
-
-        if not status_info:
-            return False
-
-        status_value = status_info.get("STATUS")
-
-        if status_value is None:
-            return False
-
-        status1, status2 = self._parse_status_flags(status_value)
-
-        # Check for error conditions first
-        if self._has_error_conditions(status1, status2):
-            return False
-
-        # Check operational status
-        return self._is_charging_active(status2)
-
-    @property
-    def available(self) -> bool:
-        """Return if entity is available."""
-        # Entity is available if we have data for this spot
-        return super().available and self._spot_id in self.coordinator.data
+        status_value = self._status_info.get("STATUS")
+        return status_value is not None and _is_charging(status_value)
 
     def _channel(self) -> str:
-        spot_info = self.coordinator.data.get(self._spot_id, {}).get("info", {})
-        return str(self._channel_override or spot_info.get("CHANNEL", "1"))
+        return str(self._channel_number)
 
-    async def _run(self, description: str, call) -> None:
+    async def _run(self, description: str, call: Awaitable) -> None:
         """Run a portal action, refresh, and surface failures to the caller."""
         try:
             await call
@@ -218,27 +130,33 @@ class EvcNetChargingSwitch(CoordinatorEntity[EvcNetCoordinator], SwitchEntity):
                 "Set it in the integration options, pass card_id to the action, "
                 "or start a session with your card once to auto-detect it."
             )
-        channel = self._channel()
-        _LOGGER.info("Starting charging for spot %s on channel %s", self._spot_id, channel)
+        _LOGGER.info("Starting charging for spot %s on channel %s", self._spot_id, self._channel())
         await self._run(
             "start charging",
             self.coordinator.client.start_charging(
-                self._spot_id, str(self._customer_id or ""), card_id, channel
+                self._spot_id, str(self._customer_id or ""), card_id, self._channel()
             ),
         )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Stop charging."""
-        channel = self._channel()
-        _LOGGER.info("Stopping charging for spot %s on channel %s", self._spot_id, channel)
-        await self._run("stop charging", self.coordinator.client.stop_charging(self._spot_id, channel))
+        _LOGGER.info("Stopping charging for spot %s on channel %s", self._spot_id, self._channel())
+        await self._run("stop charging", self.coordinator.client.stop_charging(self._spot_id, self._channel()))
+
+    async def async_action(self, action: str) -> None:
+        """Run a station action (service) on this switch's spot and channel."""
+        client = self.coordinator.client
+        if action == "refresh_status":
+            call = client.get_status(self._spot_id)
+        else:
+            call = getattr(client, action)(self._spot_id, self._channel())
+        _LOGGER.info("Performing %s on spot %s, channel %s", action, self._spot_id, self._channel())
+        await self._run(action.replace("_", " "), call)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional state attributes for this channel."""
-        spot_data = self.coordinator.data.get(self._spot_id, {})
-        status_info = self._get_status_info_for_channel(spot_data) or {}
-
+        status_info = self._status_info
         attributes = {
             "spot_id": self._spot_id,
             "status": status_info.get("STATUS"),
@@ -247,8 +165,6 @@ class EvcNetChargingSwitch(CoordinatorEntity[EvcNetCoordinator], SwitchEntity):
             "transaction_time": status_info.get("TRANSACTION_TIME_H_M"),
             "customer_id": self._customer_id,
             "card_id": self._card_id,
-            "channel": int(self._channel_override or status_info.get("CHANNEL") or 1),
+            "channel": self._channel_number,
         }
-
-        # Remove None values
         return {k: v for k, v in attributes.items() if v is not None}

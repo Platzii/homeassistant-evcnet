@@ -67,7 +67,7 @@
     "step": {
       "init": {
         "title": "EVC-net Options",
-        "description": "Update your RFID card ID and customer ID. These are used to start charging sessions remotely. Leave blank to use auto-detected values.",
+        "description": "Update your RFID card ID and customer ID. These are used to start charging sessions remotely. Leave blank to use auto-detected values. Set Maximum channels above 1 to create per-channel sensors and switches (channel 1 names stay unchanged).",
         "data": {
           "card_id": "RFID Card ID",
           "customer_id": "Customer ID (optional)",

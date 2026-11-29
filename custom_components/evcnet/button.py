@@ -1,218 +1,82 @@
 """Button platform for EVC-net."""
 import asyncio
 import logging
-from typing import Any
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 
-from homeassistant.components.button import ButtonEntity
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import ACTION_SETTLE_DELAY_SEC, DOMAIN
-from .coordinator import EvcNetCoordinator
+from .api import EvcNetApiClient
+from .const import ACTION_SETTLE_DELAY_SEC
+from .coordinator import EvcNetConfigEntry, EvcNetCoordinator
+from .entity import EvcNetEntity
 
 _LOGGER = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True, kw_only=True)
+class EvcNetButtonEntityDescription(ButtonEntityDescription):
+    """Button calling one portal action: press_fn(client, spot_id, channel)."""
+
+    press_fn: Callable[[EvcNetApiClient, str, str], Awaitable]
+
+
+# key is part of the unique ID: never change it.
+BUTTONS: tuple[EvcNetButtonEntityDescription, ...] = (
+    EvcNetButtonEntityDescription(key="refresh_status", name="Refresh Status", icon="mdi:refresh",
+                                  press_fn=lambda c, spot, ch: c.get_status(spot)),
+    EvcNetButtonEntityDescription(key="soft_reset", name="Soft Reset", icon="mdi:restart",
+                                  press_fn=lambda c, spot, ch: c.soft_reset(spot, ch)),
+    EvcNetButtonEntityDescription(key="hard_reset", name="Hard Reset", icon="mdi:restart-alert",
+                                  press_fn=lambda c, spot, ch: c.hard_reset(spot, ch)),
+    EvcNetButtonEntityDescription(key="unlock_connector", name="Unlock Connector", icon="mdi:lock-open-variant",
+                                  press_fn=lambda c, spot, ch: c.unlock_connector(spot, ch)),
+    EvcNetButtonEntityDescription(key="block", name="Block", icon="mdi:cancel",
+                                  press_fn=lambda c, spot, ch: c.block(spot, ch)),
+    EvcNetButtonEntityDescription(key="unblock", name="Unblock", icon="mdi:check-circle",
+                                  press_fn=lambda c, spot, ch: c.unblock(spot, ch)),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: EvcNetConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up EVC-net buttons."""
-    coordinator: EvcNetCoordinator = hass.data[DOMAIN][entry.entry_id]
-
-    entities = []
-
-    for spot_id in coordinator.data:
-        # Add button entities for each charging spot
-        entities.extend([
-            EvcNetRefreshStatusButton(coordinator, spot_id),
-            EvcNetSoftResetButton(coordinator, spot_id),
-            EvcNetHardResetButton(coordinator, spot_id),
-            EvcNetUnlockConnectorButton(coordinator, spot_id),
-            EvcNetBlockButton(coordinator, spot_id),
-            EvcNetUnblockButton(coordinator, spot_id),
-        ])
-
-    async_add_entities(entities)
+    coordinator = entry.runtime_data
+    async_add_entities(
+        EvcNetButton(coordinator, spot_id, description)
+        for spot_id in coordinator.data
+        for description in BUTTONS
+    )
 
 
-class EvcNetButtonBase(CoordinatorEntity[EvcNetCoordinator], ButtonEntity):
-    """Base class for EVC-net button entities."""
+class EvcNetButton(EvcNetEntity, ButtonEntity):
+    """Button for a charging spot action (acts on the spot's default channel)."""
+
+    entity_description: EvcNetButtonEntityDescription
 
     def __init__(
-        self,
-        coordinator: EvcNetCoordinator,
-        spot_id: str,
-        button_type: str,
-        name_suffix: str,
-        icon: str,
+        self, coordinator: EvcNetCoordinator, spot_id: str, description: EvcNetButtonEntityDescription
     ) -> None:
-        """Initialize the button."""
-        super().__init__(coordinator)
-        self._spot_id = spot_id
-        self._button_type = button_type
-        self._attr_unique_id = f"{spot_id}_{button_type}"
-        self._attr_icon = icon
+        super().__init__(coordinator, spot_id)
+        self.entity_description = description
+        self._attr_unique_id = f"{spot_id}_{description.key}"
+        self._attr_name = f"{self._spot_name} {description.name}"
 
-        # Get spot info from coordinator data
-        spot_info = coordinator.data.get(spot_id, {}).get("info", {})
-
-        # Use NAME field, or fallback to spot ID
-        spot_name = spot_info.get("NAME")
-        if not spot_name or spot_name.strip() == "":
-            spot_name = f"Charge Spot {spot_id}"
-
-        self._attr_name = f"{spot_name} {name_suffix}"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, spot_id)},
-            "name": spot_name,
-            "manufacturer": "Last Mile Solutions",
-            "model": "EVC-net Charging Station",
-            "sw_version": spot_info.get("SOFTWARE_VERSION"),
-        }
-
-    @property
-    def available(self) -> bool:
-        """Return if entity is available."""
-        return super().available and self._spot_id in self.coordinator.data
-
-    async def _execute_action(self, action_method) -> None:
-        """Execute the button action."""
+    async def async_press(self) -> None:
+        """Run the action, wait for it to settle and refresh."""
+        key = self.entity_description.key
+        channel = str(self.spot_data.get("info", {}).get("CHANNEL", "1"))
+        _LOGGER.info("Executing %s on spot %s, channel %s", key, self._spot_id, channel)
         try:
-            spot_data = self.coordinator.data.get(self._spot_id, {})
-            spot_info = spot_data.get("info", {})
-            channel = str(spot_info.get("CHANNEL", "1"))
-
-            _LOGGER.info(
-                "Executing %s on spot %s, channel %s",
-                self._button_type,
-                self._spot_id,
-                channel
-            )
-
-            await action_method(self._spot_id, channel)
-
-            # Wait for the action to take effect
+            await self.entity_description.press_fn(self.coordinator.client, self._spot_id, channel)
             await asyncio.sleep(ACTION_SETTLE_DELAY_SEC)
-
-            # Force a refresh to get the new state
-            await self.coordinator.async_request_refresh()
-
         except Exception as err:
+            raise HomeAssistantError(f"Failed to execute {key}: {err}") from err
+        finally:
             await self.coordinator.async_request_refresh()
-            raise HomeAssistantError(f"Failed to execute {self._button_type}: {err}") from err
-
-
-class EvcNetRefreshStatusButton(EvcNetButtonBase):
-    """Button to manually refresh status from the portal."""
-
-    def __init__(self, coordinator: EvcNetCoordinator, spot_id: str) -> None:
-        """Initialize the refresh status button."""
-        super().__init__(
-            coordinator,
-            spot_id,
-            "refresh_status",
-            "Refresh Status",
-            "mdi:refresh",
-        )
-
-    async def async_press(self) -> None:
-        """Handle the button press."""
-        # get_status(spot_id) has no channel param; wrap so _execute_action can call it
-        await self._execute_action(
-            lambda spot_id, channel: self.coordinator.client.get_status(spot_id)
-        )
-
-
-class EvcNetSoftResetButton(EvcNetButtonBase):
-    """Button to perform a soft reset on the charging station."""
-
-    def __init__(self, coordinator: EvcNetCoordinator, spot_id: str) -> None:
-        """Initialize the soft reset button."""
-        super().__init__(
-            coordinator,
-            spot_id,
-            "soft_reset",
-            "Soft Reset",
-            "mdi:restart"
-        )
-
-    async def async_press(self) -> None:
-        """Handle the button press."""
-        await self._execute_action(self.coordinator.client.soft_reset)
-
-
-class EvcNetHardResetButton(EvcNetButtonBase):
-    """Button to perform a hard reset on the charging station."""
-
-    def __init__(self, coordinator: EvcNetCoordinator, spot_id: str) -> None:
-        """Initialize the hard reset button."""
-        super().__init__(
-            coordinator,
-            spot_id,
-            "hard_reset",
-            "Hard Reset",
-            "mdi:restart-alert"
-        )
-
-    async def async_press(self) -> None:
-        """Handle the button press."""
-        await self._execute_action(self.coordinator.client.hard_reset)
-
-
-class EvcNetUnlockConnectorButton(EvcNetButtonBase):
-    """Button to unlock the connector on the charging station."""
-
-    def __init__(self, coordinator: EvcNetCoordinator, spot_id: str) -> None:
-        """Initialize the unlock connector button."""
-        super().__init__(
-            coordinator,
-            spot_id,
-            "unlock_connector",
-            "Unlock Connector",
-            "mdi:lock-open-variant"
-        )
-
-    async def async_press(self) -> None:
-        """Handle the button press."""
-        await self._execute_action(self.coordinator.client.unlock_connector)
-
-
-class EvcNetBlockButton(EvcNetButtonBase):
-    """Button to block the charging station."""
-
-    def __init__(self, coordinator: EvcNetCoordinator, spot_id: str) -> None:
-        """Initialize the block button."""
-        super().__init__(
-            coordinator,
-            spot_id,
-            "block",
-            "Block",
-            "mdi:cancel"
-        )
-
-    async def async_press(self) -> None:
-        """Handle the button press."""
-        await self._execute_action(self.coordinator.client.block)
-
-
-class EvcNetUnblockButton(EvcNetButtonBase):
-    """Button to unblock the charging station."""
-
-    def __init__(self, coordinator: EvcNetCoordinator, spot_id: str) -> None:
-        """Initialize the unblock button."""
-        super().__init__(
-            coordinator,
-            spot_id,
-            "unblock",
-            "Unblock",
-            "mdi:check-circle"
-        )
-
-    async def async_press(self) -> None:
-        """Handle the button press."""
-        await self._execute_action(self.coordinator.client.unblock)

@@ -3,20 +3,33 @@ import logging
 from datetime import timedelta
 from typing import Any
 
+import aiohttp
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import AuthenticationError, EvcNetApiClient
+from .api import ApiError, AuthenticationError, EvcNetApiClient
 from .const import DEFAULT_SCAN_INTERVAL, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
+
+type EvcNetConfigEntry = ConfigEntry["EvcNetCoordinator"]
+
+# Errors that mean "portal/network problem, try again next update".
+_FETCH_ERRORS = (ApiError, aiohttp.ClientError, TimeoutError)
 
 
 class EvcNetCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Class to manage fetching EVC-net data."""
 
-    def __init__(self, hass: HomeAssistant, client: EvcNetApiClient, max_channels: int = 1, config_entry=None) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        client: EvcNetApiClient,
+        max_channels: int = 1,
+        config_entry: EvcNetConfigEntry | None = None,
+    ) -> None:
         """Initialize coordinator."""
         super().__init__(
             hass,
@@ -30,7 +43,7 @@ class EvcNetCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.max_channels = max(1, int(max_channels))
         # Auto-detected channel count per spot_id
         self.spot_channels: dict[str, int] = {}
-        # Switch entities by unique_id, for service handlers (start/stop charging, actions)
+        # Charging switch entities by unique_id, used by the actions (services)
         self.entities: dict[str, Any] = {}
 
     async def _async_update_data(self) -> dict[str, Any]:
@@ -73,12 +86,8 @@ class EvcNetCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     total_energy_usage = await self.client.get_spot_total_energy_usage(spot_id)
                     # Determine number of channels from status payload if possible
                     detected_channels = 1
-                    try:
-                        if (isinstance(status, list) and len(status) > 0 and
-                            isinstance(status[0], list) and len(status[0]) > 0):
-                            detected_channels = max(1, len(status[0]))
-                    except Exception:
-                        detected_channels = 1
+                    if isinstance(status, list) and status and isinstance(status[0], list):
+                        detected_channels = max(1, len(status[0]))
 
                     # Store detected channels and compute effective max to fetch
                     self.spot_channels[spot_id] = detected_channels
@@ -90,9 +99,7 @@ class EvcNetCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         ch_str = str(ch)
                         try:
                             ch_log = await self.client.get_spot_log(spot_id, ch_str)
-                        except AuthenticationError:
-                            raise
-                        except Exception as log_err:
+                        except _FETCH_ERRORS as log_err:
                             _LOGGER.debug(
                                 "Failed to fetch log for spot %s channel %s: %s (continuing)",
                                 spot_id,
@@ -118,9 +125,7 @@ class EvcNetCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         "log": log_data,
                         "channels": channels,
                     }
-                except AuthenticationError:
-                    raise
-                except Exception as err:
+                except _FETCH_ERRORS as err:
                     _LOGGER.debug(
                         "Failed to fetch data for spot %s: %s (will retry next update)",
                         spot_id, err
@@ -141,5 +146,5 @@ class EvcNetCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         except AuthenticationError as err:
             raise ConfigEntryAuthFailed("EVC-net session expired; authenticate again") from err
-        except Exception as err:
+        except _FETCH_ERRORS as err:
             raise UpdateFailed(f"Error communicating with API: {err}") from err

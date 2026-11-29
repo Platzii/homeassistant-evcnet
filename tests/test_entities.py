@@ -151,5 +151,39 @@ async def test_failures_are_raised_not_swallowed(tmp_path):
     ({"card_id": "SETUP"}, {"card_id": "OPT"}, "OPT"),         # options win
     ({"card_id": "SETUP"}, {"max_channels": 1}, None),         # cleared in options
 ])
-def test_card_id_setting_precedence(data, options, expected):
+async def test_card_id_setting_precedence(data, options, expected):
     assert switch._setting(Mock(data=data, options=options), "card_id") == expected
+
+
+async def test_actions_dispatch_to_switch_channel(tmp_path):
+    import importlib.util
+
+    from homeassistant.exceptions import ServiceValidationError
+
+    spec = importlib.util.spec_from_file_location(
+        "custom_components.evcnet.setup_actions", switch.__file__.replace("switch.py", "__init__.py"),
+        submodule_search_locations=None)
+    setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(setup)
+
+    coordinator, entities = await _entities(tmp_path, max_channels=2)
+    switch.ACTION_SETTLE_DELAY_SEC = 0
+    coordinator.async_request_refresh = AsyncMock()
+    coordinator.client = Mock(soft_reset=AsyncMock(), get_status=AsyncMock())
+    ch2 = next(e for e in entities if e.unique_id == "42_ch2_charging")
+    ch2.entity_id = "switch.garage_ch_2_charging"
+    hass = Mock()
+    from homeassistant.config_entries import ConfigEntryState
+
+    hass.config_entries.async_entries.return_value = [
+        Mock(runtime_data=coordinator, state=ConfigEntryState.LOADED),
+        Mock(runtime_data=None, state=ConfigEntryState.SETUP_ERROR),
+    ]
+
+    assert setup._target_switches(hass, {"switch.garage_ch_2_charging"}) == [ch2]
+    with pytest.raises(ServiceValidationError):
+        setup._target_switches(hass, {"switch.other"})
+    await ch2.async_action("soft_reset")
+    coordinator.client.soft_reset.assert_awaited_once_with("42", "2")
+    await ch2.async_action("refresh_status")
+    coordinator.client.get_status.assert_awaited_once_with("42")

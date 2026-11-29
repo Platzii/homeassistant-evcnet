@@ -1,8 +1,8 @@
 """Sensor platform for EVC-net."""
-from collections.abc import Callable
-from dataclasses import dataclass
 import logging
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -11,14 +11,12 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy, UnitOfPower, UnitOfTime, PERCENTAGE
+from homeassistant.const import UnitOfEnergy, UnitOfPower, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
-from .coordinator import EvcNetCoordinator
+from .coordinator import EvcNetConfigEntry, EvcNetCoordinator
+from .entity import EvcNetEntity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -265,7 +263,7 @@ def format_log_as_markdown(entries: list[dict[str, Any]], max_rows: int = 50) ->
     return "\n".join(rows)
 
 
-def _get_channel_status_info(spot_data: dict[str, Any], channel: int) -> dict[str, Any] | None:
+def get_channel_status_info(spot_data: dict[str, Any], channel: int) -> dict[str, Any] | None:
     """Return the status dict for the given channel (1-based) from spot_data, or None.
 
     status[0] is the list of channels (index 0 = channel 1, index 1 = channel 2).
@@ -395,18 +393,18 @@ SENSOR_TYPES: tuple[EvcNetSensorEntityDescription, ...] = (
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: EvcNetConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up EVC-net sensors."""
-    coordinator: EvcNetCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data
 
     entities = []
     for spot_id in coordinator.data:
         # Get detected number of channels for this spot
         detected_channels = coordinator.spot_channels.get(str(spot_id), 1)
         # Use the larger of max_channels setting and detected channels
-        effective_max = max(getattr(coordinator, "max_channels", 1), detected_channels)
+        effective_max = max(coordinator.max_channels, detected_channels)
 
         # If only one channel, use legacy sensors (original naming)
         if effective_max == 1:
@@ -428,13 +426,65 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class EvcNetSensor(CoordinatorEntity[EvcNetCoordinator], SensorEntity):
-    """Representation of a EVC-net sensor."""
+LAST_LOG_FIELDS = {
+    "log_date": "LOG_DATE",
+    "log_notification": "NOTIFICATION",
+    "log_event_type": "EVENT_TYPE",
+    "log_event_source": "EVENT_SOURCE",
+    "log_status": "STATUS",
+    "log_power_kw": "MOM_POWER_KW",
+    "log_energy_kwh": "TRANS_ENERGY_DELIVERED_KWH",
+    "log_transaction_time": "TRANSACTION_TIME_H_M",
+    "log_customer_name": "CUSTOMER_NAME",
+    "log_card_id": "CARDID",
+}
+
+
+class _EvcNetSensorBase(EvcNetEntity, SensorEntity):
+    """Common parts of the spot-level and channel-level sensors."""
 
     # Exclude large log attributes from Recorder (available at runtime for UI only)
     _unrecorded_attributes = frozenset({"log_entries", "log_rows", "log_markdown"})
 
     entity_description: EvcNetSensorEntityDescription
+
+    def _log_data(self) -> dict[str, Any]:
+        """Data holding the log for this sensor."""
+        raise NotImplementedError
+
+    def _base_attributes(self) -> dict[str, Any]:
+        info = self.spot_data.get("info", {})
+        return {
+            "spot_id": self._spot_id,
+            "address": info.get("ADDRESS"),
+            "reference": info.get("REFERENCE"),
+            "cost_center": info.get("COST_CENTER_NUMBER"),
+            "network_type": info.get("NETWORK_TYPE"),
+        }
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return additional state attributes."""
+        attributes = self._base_attributes()
+        key = self.entity_description.key
+        log_entries = extract_log_entries(self._log_data()) if key.startswith(("log_", "last_log")) else []
+        if log_entries and key == "log_summary":
+            # Only entity with the full log (for a markdown card); not stored in Recorder
+            attributes.update(
+                {
+                    "log_entries": log_entries,
+                    "log_rows": summarize_log_rows(log_entries),
+                    "log_markdown": format_log_as_markdown(log_entries),
+                }
+            )
+        elif log_entries:
+            latest = log_entries[0]
+            attributes.update({name: latest.get(field) for name, field in LAST_LOG_FIELDS.items()})
+        return {k: v for k, v in attributes.items() if v is not None}
+
+
+class EvcNetSensor(_EvcNetSensorBase):
+    """Sensor of a single-channel charging spot (original naming)."""
 
     def __init__(
         self,
@@ -443,32 +493,28 @@ class EvcNetSensor(CoordinatorEntity[EvcNetCoordinator], SensorEntity):
         spot_id: str,
     ) -> None:
         """Initialize the sensor."""
-        super().__init__(coordinator)
+        super().__init__(coordinator, spot_id)
         self.entity_description = description
-        self._spot_id = spot_id
         self._attr_unique_id = f"{spot_id}_{description.key}"
+        self._attr_name = f"{self._spot_name} {description.name}"
 
-        # Get spot info from coordinator data
-        spot_info = coordinator.data.get(spot_id, {}).get("info", {})
+    def _log_data(self) -> dict[str, Any]:
+        return self.spot_data
 
-        # Use NAME field, or fallback to spot ID
-        spot_name = spot_info.get("NAME")
-        if not spot_name or spot_name.strip() == "":
-            spot_name = f"Charge Spot {spot_id}"
-
-        self._attr_name = f"{spot_name} {description.name}"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, spot_id)},
-            "name": spot_name,
-            "manufacturer": "Last Mile Solutions",
-            "model": "EVC-net Charging Station",
-            "sw_version": spot_info.get("SOFTWARE_VERSION"),
+    def _base_attributes(self) -> dict[str, Any]:
+        info = self.spot_data.get("info", {})
+        return {
+            **super()._base_attributes(),
+            "channels": info.get("CHANNEL"),
+            "transaction_time": info.get("TRANSACTION_TIME_H_M") or None,
+            "customer_id": info.get("CUSTOMERS_IDX") or None,
+            "customer_name": info.get("CUSTOMER_NAME") or None,
         }
 
     @property
     def native_value(self) -> Any:
         """Return the state of the sensor."""
-        spot_data = self.coordinator.data.get(self._spot_id, {})
+        spot_data = self.spot_data
 
         if self.entity_description.value_fn:
             try:
@@ -495,72 +541,10 @@ class EvcNetSensor(CoordinatorEntity[EvcNetCoordinator], SensorEntity):
 
         return None
 
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return additional state attributes."""
-        spot_data = self.coordinator.data.get(self._spot_id, {})
-        spot_info = spot_data.get("info", {})
 
-        attributes = {
-            "spot_id": self._spot_id,
-            "address": spot_info.get("ADDRESS"),
-            "reference": spot_info.get("REFERENCE"),
-            "cost_center": spot_info.get("COST_CENTER_NUMBER"),
-            "network_type": spot_info.get("NETWORK_TYPE"),
-            "channels": spot_info.get("CHANNEL"),
-        }
 
-        # Add transaction info if available
-        if spot_info.get("TRANSACTION_TIME_H_M"):
-            attributes["transaction_time"] = spot_info.get("TRANSACTION_TIME_H_M")
-
-        if spot_info.get("CUSTOMERS_IDX"):
-            attributes["customer_id"] = spot_info.get("CUSTOMERS_IDX")
-
-        if spot_info.get("CUSTOMER_NAME"):
-            attributes["customer_name"] = spot_info.get("CUSTOMER_NAME")
-
-        # Log summary: only entity with full log data (for markdown card); not stored in Recorder
-        if self.entity_description.key == "log_summary":
-            log_entries = extract_log_entries(spot_data)
-            if log_entries:
-                attributes.update(
-                    {
-                        "log_entries": log_entries,
-                        "log_rows": summarize_log_rows(log_entries),
-                        "log_markdown": format_log_as_markdown(log_entries),
-                    }
-                )
-        # Last log sensors: only latest-entry fields (no full list/markdown)
-        elif self.entity_description.key.startswith("last_log"):
-            log_entries = extract_log_entries(spot_data)
-            if log_entries:
-                latest = log_entries[0]
-                attributes.update(
-                    {
-                        "log_date": latest.get("LOG_DATE"),
-                        "log_notification": latest.get("NOTIFICATION"),
-                        "log_event_type": latest.get("EVENT_TYPE"),
-                        "log_event_source": latest.get("EVENT_SOURCE"),
-                        "log_status": latest.get("STATUS"),
-                        "log_power_kw": latest.get("MOM_POWER_KW"),
-                        "log_energy_kwh": latest.get("TRANS_ENERGY_DELIVERED_KWH"),
-                        "log_transaction_time": latest.get("TRANSACTION_TIME_H_M"),
-                        "log_customer_name": latest.get("CUSTOMER_NAME"),
-                        "log_card_id": latest.get("CARDID"),
-                    }
-                )
-
-        # Remove None values
-        return {k: v for k, v in attributes.items() if v is not None}
-
-class EvcNetChannelSensor(CoordinatorEntity[EvcNetCoordinator], SensorEntity):
-    """Representation of a channel-specific EVC-net sensor."""
-
-    # Exclude large log attributes from Recorder (available at runtime for UI only)
-    _unrecorded_attributes = frozenset({"log_entries", "log_rows", "log_markdown"})
-
-    entity_description: EvcNetSensorEntityDescription
+class EvcNetChannelSensor(_EvcNetSensorBase):
+    """Sensor for one channel of a multi-channel charging spot."""
 
     def __init__(
         self,
@@ -569,22 +553,17 @@ class EvcNetChannelSensor(CoordinatorEntity[EvcNetCoordinator], SensorEntity):
         spot_id: str,
         channel: int,
     ) -> None:
-        super().__init__(coordinator)
+        super().__init__(coordinator, spot_id)
         self.entity_description = description
-        self._spot_id = spot_id
         self._channel = int(channel)
         self._attr_unique_id = f"{spot_id}_ch{self._channel}_{description.key}"
+        self._attr_name = f"{self._spot_name} Ch {self._channel} {description.name}"
 
-        spot_info = coordinator.data.get(spot_id, {}).get("info", {})
-        spot_name = spot_info.get("NAME") or f"Charge Spot {spot_id}"
-        self._attr_name = f"{spot_name} Ch {self._channel} {description.name}"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, spot_id)},
-            "name": spot_name,
-            "manufacturer": "Last Mile Solutions",
-            "model": "EVC-net Charging Station",
-            "sw_version": spot_info.get("SOFTWARE_VERSION"),
-        }
+    def _log_data(self) -> dict[str, Any]:
+        return self.spot_data.get("channels", {}).get(self._channel, {})
+
+    def _base_attributes(self) -> dict[str, Any]:
+        return {**super()._base_attributes(), "channel": self._channel}
 
     @property
     def native_value(self) -> Any:
@@ -594,14 +573,10 @@ class EvcNetChannelSensor(CoordinatorEntity[EvcNetCoordinator], SensorEntity):
         status_code) come from the API status for this channel. Log-only
         sensors (last_log_*, log_summary) use channel log data.
         """
-        spot_data = self.coordinator.data.get(self._spot_id, {})
+        spot_data = self.spot_data
         ch_data = spot_data.get("channels", {}).get(self._channel, {})
-        status_info = _get_channel_status_info(spot_data, self._channel)
-        latest = None
-        try:
-            latest = latest_log_entry(ch_data)
-        except Exception:
-            latest = None
+        status_info = get_channel_status_info(spot_data, self._channel)
+        latest = latest_log_entry(ch_data)
 
         key = self.entity_description.key
 
@@ -637,52 +612,3 @@ class EvcNetChannelSensor(CoordinatorEntity[EvcNetCoordinator], SensorEntity):
             return get_nested_value(spot_data, "info", "SOFTWARE_VERSION", default="Unknown")
 
         return None
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return additional state attributes."""
-        spot_data = self.coordinator.data.get(self._spot_id, {})
-        spot_info = spot_data.get("info", {})
-        ch_data = spot_data.get("channels", {}).get(self._channel, {})
-
-        attributes = {
-            "spot_id": self._spot_id,
-            "channel": self._channel,
-            "address": spot_info.get("ADDRESS"),
-            "reference": spot_info.get("REFERENCE"),
-            "cost_center": spot_info.get("COST_CENTER_NUMBER"),
-            "network_type": spot_info.get("NETWORK_TYPE"),
-        }
-
-        # Log summary: only entity with full log data (for markdown card); not stored in Recorder
-        if self.entity_description.key == "log_summary":
-            log_entries = extract_log_entries(ch_data)
-            if log_entries:
-                attributes.update(
-                    {
-                        "log_entries": log_entries,
-                        "log_rows": summarize_log_rows(log_entries),
-                        "log_markdown": format_log_as_markdown(log_entries),
-                    }
-                )
-        # Last log sensors: only latest-entry fields (no full list/markdown)
-        elif self.entity_description.key.startswith("last_log"):
-            log_entries = extract_log_entries(ch_data)
-            if log_entries:
-                latest = log_entries[0]
-                attributes.update(
-                    {
-                        "log_date": latest.get("LOG_DATE"),
-                        "log_notification": latest.get("NOTIFICATION"),
-                        "log_event_type": latest.get("EVENT_TYPE"),
-                        "log_event_source": latest.get("EVENT_SOURCE"),
-                        "log_status": latest.get("STATUS"),
-                        "log_power_kw": latest.get("MOM_POWER_KW"),
-                        "log_energy_kwh": latest.get("TRANS_ENERGY_DELIVERED_KWH"),
-                        "log_transaction_time": latest.get("TRANSACTION_TIME_H_M"),
-                        "log_customer_name": latest.get("CUSTOMER_NAME"),
-                        "log_card_id": latest.get("CARDID"),
-                    }
-                )
-
-        return {k: v for k, v in attributes.items() if v is not None}
