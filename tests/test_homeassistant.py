@@ -212,3 +212,17 @@ async def test_login_exposes_specific_safe_error(flow, caplog):
     assert "/Login/Login" in caplog.text
     assert DATA["password"] not in caplog.text
     assert DATA["username"] not in caplog.text
+
+
+async def test_switch_and_button_unavailable_when_update_fails(tmp_path):
+    from custom_components.evcnet.button import EvcNetSoftResetButton
+    from custom_components.evcnet.switch import EvcNetChargingSwitch
+
+    coordinator = EvcNetCoordinator(HomeAssistant(str(tmp_path)), Mock())
+    coordinator.data = {"42": {"info": {}, "status": [], "log": [], "channels": {}}}
+    entry = Mock(data={}, options={})
+    entities = [EvcNetChargingSwitch(coordinator, "42", entry), EvcNetSoftResetButton(coordinator, "42")]
+    coordinator.last_update_success = True
+    assert all(e.available for e in entities)
+    coordinator.last_update_success = False
+    assert not any(e.available for e in entities)

@@ -77,7 +77,7 @@ class EvcNetButtonBase(CoordinatorEntity[EvcNetCoordinator], ButtonEntity):
     @property
     def available(self) -> bool:
         """Return if entity is available."""
-        return self._spot_id in self.coordinator.data
+        return super().available and self._spot_id in self.coordinator.data
 
     async def _execute_action(self, action_method) -> None:
         """Execute the button action."""
