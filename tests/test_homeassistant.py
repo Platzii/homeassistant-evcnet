@@ -16,6 +16,7 @@ from custom_components.evcnet.api import (
     ApiError,
     AuthenticationError,
     InvalidOtp,
+    PortalMoved,
     TwoFactorRequired,
 )
 from custom_components.evcnet.coordinator import EvcNetCoordinator
@@ -35,6 +36,7 @@ async def flow(tmp_path, monkeypatch):
     result.flow_id = "test"
     result.async_set_unique_id = AsyncMock()
     result._abort_if_unique_id_configured = Mock()
+    result._async_current_entries = Mock(return_value=[])
     client = Mock()
     client.authenticate = AsyncMock(side_effect=TwoFactorRequired())
     client.verify_otp = AsyncMock(return_value=True)
@@ -228,3 +230,50 @@ async def test_switch_and_button_unavailable_when_update_fails(tmp_path):
     assert all(e.available for e in entities)
     coordinator.last_update_success = False
     assert not any(e.available for e in entities)
+
+
+async def test_reauth_offers_moved_portal_url_and_updates_unique_id(flow):
+    result, client, save = flow
+    entry = Mock(data={**DATA, "base_url": "https://50five-snl.evc-net.com"}, entry_id="existing",
+                 unique_id=f"{DATA['username']}_https://50five-snl.evc-net.com", update_listeners=[])
+    result._get_reauth_entry = Mock(return_value=entry)
+    result._async_current_entries = Mock(return_value=[entry])
+    result.context = {"source": "reauth", "entry_id": "existing"}
+    step = await result.async_step_reauth(entry.data)
+    assert "base_url" in step["data_schema"].schema  # URL editable in re-authenticate
+    client.authenticate.side_effect = PortalMoved("https://50five.evc-net.com")
+    step = await result.async_step_reauth_confirm({"base_url": entry.data["base_url"], "password": ""})
+    assert step["errors"] == {"base": "portal_moved"}
+    assert step["description_placeholders"]["new_url"] == "https://50five.evc-net.com"
+    defaults = {str(k): k.default() for k in step["data_schema"].schema if hasattr(k, "default")}
+    assert defaults["base_url"] == "https://50five.evc-net.com"
+    save.assert_not_awaited()
+    client.authenticate.side_effect = TwoFactorRequired()
+    step = await result.async_step_reauth_confirm({"base_url": "https://50five.evc-net.com", "password": ""})
+    assert step["step_id"] == "otp"
+    step = await result.async_step_otp({"otp": "012345"})
+    assert step["reason"] == "reauth_successful"
+    update = result.hass.config_entries.async_update_entry.call_args.kwargs
+    assert update["data"]["base_url"] == "https://50five.evc-net.com"
+    assert update["unique_id"] == f"{DATA['username']}_https://50five.evc-net.com"
+
+
+async def test_url_change_to_existing_account_aborts(flow):
+    result, _, _ = flow
+    entry = Mock(data=DATA, entry_id="existing", unique_id=f"{DATA['username']}_{DATA['base_url']}")
+    other = Mock(unique_id=f"{DATA['username']}_https://other.evc-net.com")
+    result._get_reconfigure_entry = Mock(return_value=entry)
+    result._async_current_entries = Mock(return_value=[entry, other])
+    result.context = {"source": "reconfigure", "entry_id": "existing"}
+    step = await result.async_step_reconfigure({**DATA, "base_url": "https://other.evc-net.com"})
+    assert step["reason"] == "already_configured"
+
+
+async def test_coordinator_stores_moved_portal_and_requests_reauth(tmp_path):
+    hass = HomeAssistant(str(tmp_path))
+    client = Mock(get_charge_spots=AsyncMock(side_effect=PortalMoved("https://50five.evc-net.com")))
+    coordinator = EvcNetCoordinator(hass, client)
+    coordinator.config_entry = Mock(entry_id="existing")
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+    assert hass.data["evcnet"]["moved"]["existing"] == "https://50five.evc-net.com"

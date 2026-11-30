@@ -38,6 +38,23 @@ class ApiError(Exception):
         self.code = code
 
 
+class PortalMoved(ApiError):
+    """The portal permanently redirects to another EVC-net host (e.g. 50five-snl -> 50five)."""
+
+    def __init__(self, new_base_url: str):
+        super().__init__(f"EVC-net portal moved to {new_base_url}", code="portal_moved")
+        self.new_base_url = new_base_url
+
+
+def _moved_base_url(current: URL, target: URL) -> str | None:
+    """New base URL if target is an https EVC-net host other than the current one."""
+    host = (target.host or "").lower()
+    if (target.scheme == "https" and host != current.host
+            and (host == "evc-net.com" or host.endswith(".evc-net.com"))):
+        return f"https://{host}"
+    return None
+
+
 class _TokenParser(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -175,6 +192,11 @@ class EvcNetApiClient:
         _LOGGER.debug("EVC-net response metadata: %s", self.last_response)
         if self._is_authenticated:
             await self._persist()
+        if status in (301, 308) and location and redirect_kind == "different_origin":
+            # ponytail: only reported, never followed: the user confirms the new URL in the flow.
+            moved = _moved_base_url(URL(self.base_url), URL(self.base_url + "/").join(URL(location)))
+            if moved:
+                raise PortalMoved(moved)
         if status >= 500 or status == 429:
             raise ApiError(f"EVC-net temporarily unavailable (HTTP {status})",
                            code="rate_limited" if status == 429 else "server_error")
@@ -226,8 +248,10 @@ class EvcNetApiClient:
             "POST", LOGIN_ENDPOINT, data=login_data,
             headers={"Origin": self.base_url, "Referer": f"{self.base_url}/Login/Login"},
         )
+        if status in (200, 401, 403):
+            raise AuthenticationError("Login rejected")  # login page shown again / refused
         if status not in (302, 303):
-            raise AuthenticationError("Login rejected")
+            raise ApiError(f"Unexpected login response (HTTP {status})")
         path = self._redirect(location)
         if path == "/2fa":
             await self._get_token()

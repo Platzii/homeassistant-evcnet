@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import ApiError, AuthenticationError, EvcNetApiClient
+from .api import ApiError, AuthenticationError, EvcNetApiClient, PortalMoved
 from .const import DEFAULT_SCAN_INTERVAL, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -99,6 +99,8 @@ class EvcNetCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         ch_str = str(ch)
                         try:
                             ch_log = await self.client.get_spot_log(spot_id, ch_str)
+                        except PortalMoved:
+                            raise
                         except _FETCH_ERRORS as log_err:
                             _LOGGER.debug(
                                 "Failed to fetch log for spot %s channel %s: %s (continuing)",
@@ -125,6 +127,8 @@ class EvcNetCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         "log": log_data,
                         "channels": channels,
                     }
+                except PortalMoved:
+                    raise
                 except _FETCH_ERRORS as err:
                     _LOGGER.debug(
                         "Failed to fetch data for spot %s: %s (will retry next update)",
@@ -144,6 +148,14 @@ class EvcNetCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             return data
 
+        except PortalMoved as err:
+            # Offer the new URL in the re-authenticate form; the user confirms it there.
+            _LOGGER.warning("EVC-net portal moved to %s; re-authenticate to switch", err.new_base_url)
+            if self.config_entry:
+                self.hass.data.setdefault(DOMAIN, {}).setdefault("moved", {})[
+                    self.config_entry.entry_id
+                ] = err.new_base_url
+            raise ConfigEntryAuthFailed(str(err)) from err
         except AuthenticationError as err:
             raise ConfigEntryAuthFailed("EVC-net session expired; authenticate again") from err
         except _FETCH_ERRORS as err:

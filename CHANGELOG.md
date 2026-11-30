@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.1-beta.2] - 2026-11-30
+
+### Fixed
+- 50five NL: the portal moved from `50five-snl.evc-net.com` to `50five.evc-net.com`, which made the login fail with "Invalid username or password". The integration now detects the move and asks you to re-authenticate with the new address already filled in (#50).
+- The re-authenticate form now also lets you change the base URL.
+- Unexpected login responses are no longer reported as an invalid username or password.
+- Changing the base URL now also updates the integration's unique ID, so the same account can't be added twice.
+
 ## [1.1.1-beta.1] - 2026-11-29
 
 ### Fixed

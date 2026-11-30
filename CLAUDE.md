@@ -27,6 +27,7 @@ Home Assistant custom integration (HACS) `evcnet` for EV chargers managed via th
 
 - An expired or half-authenticated session returns **HTTP 200 with body `[]`**, not an error. For data calls that means "log in again". `action` calls legitimately return `[]` as their ack.
 - NL portal redirects downgrade to `http://` on the same host: rewrite to https.
+- Portals can move host (50five-snl → 50five, 2026-11, via 301). `PortalMoved` is raised for 301/308 to another https `*.evc-net.com` host; never followed automatically: coordinator stores the URL in `hass.data[DOMAIN]["moved"]` → reauth form prefilled, user confirms. Unique ID (`username_baseurl`) is updated when the URL changes.
 - Every new password login sends a new email code and invalidates the previous one. Never auto-login in a loop when OTP is required: raise `ConfigEntryAuthFailed` → reauth flow.
 - Expiry handling (`api.py` `_make_ajax_request`): one silent password login; if that needs OTP → `_needs_reauth` + `auth_expired()` → reauth flow. No further logins until reauth succeeds (each login = new email).
 - The jar is never fully cleared on login/expiry (only `PHPSESSID`), so a trusted-device cookie survives.

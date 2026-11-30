@@ -22,6 +22,7 @@ from .api import (
     AuthenticationError,
     EvcNetApiClient,
     InvalidOtp,
+    PortalMoved,
     TwoFactorRequired,
 )
 from .const import (
@@ -91,8 +92,13 @@ class EvcNetConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def _credentials(self, step: str, user_input: dict[str, Any] | None) -> ConfigFlowResult:
         self._mode = step
-        errors = {}
+        errors: dict[str, str] = {}
+        placeholders: dict[str, str] = {}
         current = dict(self._entry.data) if self._entry else {}
+        # A moved portal detected at runtime (coordinator) is offered as the new base URL.
+        suggested_url = (
+            self.hass.data.get(DOMAIN, {}).get("moved", {}).get(self._entry.entry_id) if self._entry else None
+        )
         if user_input is not None:
             data = {**current, **user_input}
             if self._entry and not user_input.get(CONF_PASSWORD):
@@ -102,15 +108,24 @@ class EvcNetConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             else:
                 data[CONF_BASE_URL] = data[CONF_BASE_URL].rstrip("/")
                 self._user_input = data
+                unique_id = f"{data[CONF_USERNAME]}_{data[CONF_BASE_URL]}"
                 if not self._entry:
-                    await self.async_set_unique_id(f"{data[CONF_USERNAME]}_{data[CONF_BASE_URL]}")
+                    await self.async_set_unique_id(unique_id)
                     self._abort_if_unique_id_configured()
+                elif unique_id != self._entry.unique_id and any(
+                    entry.unique_id == unique_id for entry in self._async_current_entries()
+                ):
+                    return self.async_abort(reason="already_configured")
                 self._close_client()
                 self._client, _, self._save = create_client(self.hass, data)
                 try:
                     await self._client.authenticate()
                 except TwoFactorRequired:
                     return await self.async_step_otp()
+                except PortalMoved as err:
+                    # Never followed automatically: show the new URL and let the user confirm it.
+                    errors["base"] = "portal_moved"
+                    placeholders["new_url"] = suggested_url = err.new_base_url
                 except AuthenticationError as err:
                     _LOGGER.warning("EVC-net authentication rejected [%s]; response metadata: %s",
                                     type(err).__name__, self._client.last_response)
@@ -123,16 +138,19 @@ class EvcNetConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     errors["base"] = err.code
                 else:
                     return await self._finish_auth()
-        # Reauth keeps account identity fixed; a blank password reuses the saved one.
+        # Reauth keeps the account (username) fixed; a blank password reuses the saved one.
         schema = {}
+        base_url = suggested_url or current.get(CONF_BASE_URL, DEFAULT_BASE_URL)
+        schema[vol.Required(CONF_BASE_URL, default=base_url)] = str
         if step != "reauth_confirm":
-            schema[vol.Required(CONF_BASE_URL, default=current.get(CONF_BASE_URL, DEFAULT_BASE_URL))] = str
             schema[vol.Required(CONF_USERNAME, default=current.get(CONF_USERNAME, ""))] = str
         if self._entry:
             schema[vol.Optional(CONF_PASSWORD, default="")] = str
         else:
             schema[vol.Required(CONF_PASSWORD)] = str
-        return self.async_show_form(step_id=step, data_schema=vol.Schema(schema), errors=errors)
+        return self.async_show_form(
+            step_id=step, data_schema=vol.Schema(schema), errors=errors, description_placeholders=placeholders
+        )
 
     async def async_step_otp(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors = {}
@@ -162,8 +180,11 @@ class EvcNetConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         await self._save(self._client.export_cookies())
         self._close_client()
         if self._entry:
+            self.hass.data.get(DOMAIN, {}).get("moved", {}).pop(self._entry.entry_id, None)
+            data = self._user_input
             return self.async_update_reload_and_abort(
-                self._entry, data_updates=self._user_input,
+                self._entry, data_updates=data,
+                unique_id=f"{data[CONF_USERNAME]}_{data[CONF_BASE_URL]}",
                 reason="reauth_successful" if self._mode == "reauth_confirm" else "reconfigure_successful",
                 reload_even_if_entry_is_unchanged=True,
             )
