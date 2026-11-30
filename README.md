@@ -70,7 +70,7 @@ A list of known base URLs are:
 - 50five: `https://50five.evc-net.com`
 - 50five Germany: `https://50five-sde.evc-net.com`
 - 50five UK: `https://50five-suk.evc-net.com`
-- 50five NL: `https://50five-snl.evc-net.com`
+- 50five NL: `https://50five.evc-net.com` (the former `https://50five-snl.evc-net.com` redirects there since November 2026)
 - 50five Belgium: `https://50five-sbelux.evc-net.com`
 
 ### Finding Your Card ID

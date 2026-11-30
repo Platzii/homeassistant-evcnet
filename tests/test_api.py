@@ -14,6 +14,7 @@ from custom_components.evcnet.api import (
     AuthenticationError,
     EvcNetApiClient,
     InvalidOtp,
+    PortalMoved,
     TwoFactorRequired,
 )
 
@@ -363,3 +364,34 @@ async def test_cross_origin_has_specific_error(server):
     with pytest.raises(ApiError) as error:
         await client.authenticate()
     assert error.value.code == "cross_origin_redirect"
+
+
+@pytest.mark.parametrize("path", ["/Login/Login", "/api/ajax"])
+async def test_permanent_move_to_other_evcnet_host_is_reported(server, path):
+    client, state, _ = server
+    if path == "/api/ajax":
+        await login(client)
+    state["override"] = lambda req: (
+        web.Response(status=301, headers={"Location": "https://50five.evc-net.com" + req.path})
+        if req.path == path else None)
+    with pytest.raises(PortalMoved) as err:
+        await (client.get_charge_spots() if path == "/api/ajax" else client.authenticate())
+    assert err.value.new_base_url == "https://50five.evc-net.com"
+    assert err.value.code == "portal_moved"
+
+
+@pytest.mark.parametrize("location", ["https://evil.example/Login/Login", "http://50five.evc-net.com/Login/Login"])
+async def test_move_outside_evcnet_or_to_http_is_not_offered(server, location):
+    client, state, _ = server
+    state["override"] = lambda req: web.Response(status=301, headers={"Location": location})
+    with pytest.raises(ApiError) as err:
+        await client.authenticate()
+    assert not isinstance(err.value, PortalMoved)
+
+
+async def test_unexpected_login_status_is_not_reported_as_bad_password(server):
+    client, state, _ = server
+    state["override"] = lambda req: web.Response(status=307, headers={"Location": "/elsewhere"}) if req.method == "POST" else None
+    with pytest.raises(ApiError) as err:
+        await client.authenticate()
+    assert not isinstance(err.value, AuthenticationError)

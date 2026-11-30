@@ -7,7 +7,8 @@
       "missing_redirect": "De login-doorverwijzing bevat geen bestemming.",
       "cross_origin_redirect": "EVC-net verwijst naar een ander websiteadres. Controleer de basis-URL.",
       "missing_otp_token": "Op de verificatiepagina ontbreekt het verwachte _token-veld.",
-      "otp_page_unavailable": "De pagina voor de e-mailcode kon niet worden geladen."
+      "otp_page_unavailable": "De pagina voor de e-mailcode kon niet worden geladen.",
+      "portal_moved": "Het EVC-net portaal is verhuisd naar {new_url}. De basis-URL is hieronder aangepast: verstuur opnieuw om in te loggen."
     }
   }
 }
