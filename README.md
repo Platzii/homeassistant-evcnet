@@ -65,12 +65,16 @@ After upgrading from 1.0.x, every existing entry asks to re-authenticate once (a
 
 #### Fetch the code automatically from Gmail (IMAP)
 
-If the EVC-net email arrives in a Google mailbox, the integration can read the code itself, both during setup and whenever the session expires, so no re-authentication is needed:
+The integration can read the code itself from a Google (Gmail) mailbox over IMAP (`imap.gmail.com`), both during setup and whenever the session expires, so no re-authentication is needed:
 
 1. In the Google account, enable 2-step verification and create an [app password](https://myaccount.google.com/apppasswords). IMAP access is on by default for Google accounts.
 2. Enter the Gmail address and the app password in the optional **Gmail address** / **Gmail app password** fields (setup, reconfigure or re-authenticate). Clear the address to turn the feature off.
 
-After the login, the integration checks the inbox of `imap.gmail.com` every 5 seconds for up to 8 minutes and uses the newest six-digit code in an email received after the login. If no code is found (or it is rejected), you are asked for it as before. The app password is stored in the config entry like the EVC-net password.
+After the login, the integration checks the inbox every 5 seconds for up to 8 minutes and uses the newest six-digit code in an email received after the login. The mailbox is opened read-only: nothing is marked as read, moved or deleted. If no code is found (or it is rejected), you are asked for it as before. The app password is stored in the config entry like the EVC-net password.
+
+**Recommended: use a dedicated Gmail address.** Create a new Google account just for this and forward the EVC-net verification email to it, using a Gmail forwarding address plus a filter on the EVC-net sender (set up under Settings → Forwarding in the account that currently receives the email; Google asks you to confirm the forwarding address first). The filter must leave the message in the inbox of the new account. This keeps the app password away from your personal mailbox.
+
+Using your main mailbox also works, but is not advised. The integration does not filter on the sender: it takes the newest six-digit number in any inbox email received after the login, so another mail with a six-digit number (for example another verification code) that arrives in the same few minutes could be picked up instead, which makes the login fail and you are asked for the code as before. It also gives Home Assistant app-password access to all your email.
 
 > **Note**: 50five's terms state that login details may not be shared with third parties. This integration only runs locally on your Home Assistant instance, but use it at your own discretion.
 
