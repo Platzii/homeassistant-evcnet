@@ -395,3 +395,36 @@ async def test_unexpected_login_status_is_not_reported_as_bad_password(server):
     with pytest.raises(ApiError) as err:
         await client.authenticate()
     assert not isinstance(err.value, AuthenticationError)
+
+
+async def test_otp_provider_logs_in_without_user_code(server):
+    client, state, _ = server
+    seen = []
+
+    async def provider(since):
+        seen.append(since)
+        return "012345"
+
+    client.otp_provider = provider
+    assert await client.authenticate()
+    assert client._is_authenticated and len(seen) == 1 and seen[0] > 0
+
+
+async def test_otp_provider_handles_session_expiry(server):
+    client, state, _ = server
+    client.otp_provider = AsyncMock(return_value="012345")
+    client.auth_expired = Mock()
+    await client.authenticate()
+    state["authenticated"] = False  # server-side session expired
+    assert await client.get_charge_spots() == [[{"IDX": "42"}]]
+    client.auth_expired.assert_not_called()
+
+
+@pytest.mark.parametrize("code", [None, "999999"])
+async def test_otp_provider_failure_falls_back_to_manual_code(server, code):
+    client, state, _ = server
+    client.otp_provider = AsyncMock(return_value=code)
+    with pytest.raises(TwoFactorRequired):
+        await client.authenticate()
+    await client.verify_otp("012345")
+    assert client._is_authenticated

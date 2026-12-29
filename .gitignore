@@ -51,3 +51,7 @@ htmlcov/
 .mypy_cache/
 .dmypy.json
 dmypy.json
+
+# Local live-test credentials
+live_test.env
+live_test.py

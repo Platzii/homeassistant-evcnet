@@ -88,6 +88,9 @@ class EvcNetApiClient:
         self._lock = asyncio.Lock()
         self.save_cookies = None
         self.auth_expired = None
+        # Optional `async (since: float) -> str | None` returning the emailed code.
+        self.otp_provider = None
+        self._login_started = 0.0
         self._last_saved = None
         self.last_response = None
 
@@ -228,9 +231,26 @@ class EvcNetApiClient:
 
     async def authenticate(self):
         async with self._lock:
+            return await self._login_with_provider()
+
+    async def _login_with_provider(self):
+        """Log in; when a code is required, try the OTP provider before giving up."""
+        try:
             return await self._login()
+        except TwoFactorRequired:
+            if not self.otp_provider:
+                raise
+            code = await self.otp_provider(self._login_started)
+            if not code:
+                raise
+            try:
+                return await self._verify_otp(code)
+            except InvalidOtp as err:
+                # A fresh token was fetched, so the user can still enter the code manually.
+                raise TwoFactorRequired("Email verification required") from err
 
     async def _login(self):
+        self._login_started = time.time()
         self._is_authenticated = False
         self._jar.clear(lambda c: c.key == "PHPSESSID")
         self._token = None
@@ -268,32 +288,35 @@ class EvcNetApiClient:
         return True
 
     async def verify_otp(self, code):
+        async with self._lock:
+            return await self._verify_otp(code)
+
+    async def _verify_otp(self, code):
         if not re.fullmatch(r"[0-9]{6}", code):
             raise InvalidOtp("Enter six digits")
-        async with self._lock:
-            if not self._token:
-                raise AuthenticationError("Restart login to request a verification code")
-            form = aiohttp.FormData()
-            fields = (("_token", self._token), ("_auth_code", code), ("VerifyOtp", "Verify"),
-                      *self._trust.items())
-            for name, value in fields:
-                form.add_field(name, value, content_type="text/plain")
-            status, location, _ = await self._request(
-                "POST", "/2fa_check", data=form,
-                headers={"Origin": self.base_url, "Referer": f"{self.base_url}/2fa"},
-            )
-            if status in (302, 303):
-                path = self._redirect(location)
-                if path in ("/", "/Overview"):
-                    await self._validate()
-                    self._token = None
-                    return True
-                if path != "/2fa":
-                    raise AuthenticationError("Verification session expired; restart login")
-            elif status not in (200, 400, 403, 422):
-                raise ApiError("Unexpected verification response")
-            await self._get_token()
-            raise InvalidOtp("Verification code rejected or expired")
+        if not self._token:
+            raise AuthenticationError("Restart login to request a verification code")
+        form = aiohttp.FormData()
+        fields = (("_token", self._token), ("_auth_code", code), ("VerifyOtp", "Verify"),
+                  *self._trust.items())
+        for name, value in fields:
+            form.add_field(name, value, content_type="text/plain")
+        status, location, _ = await self._request(
+            "POST", "/2fa_check", data=form,
+            headers={"Origin": self.base_url, "Referer": f"{self.base_url}/2fa"},
+        )
+        if status in (302, 303):
+            path = self._redirect(location)
+            if path in ("/", "/Overview"):
+                await self._validate()
+                self._token = None
+                return True
+            if path != "/2fa":
+                raise AuthenticationError("Verification session expired; restart login")
+        elif status not in (200, 400, 403, 422):
+            raise ApiError("Unexpected verification response")
+        await self._get_token()
+        raise InvalidOtp("Verification code rejected or expired")
 
     async def _check_page(self):
         path = "/Overview"
@@ -375,11 +398,12 @@ class EvcNetApiClient:
                     return await self._ajax(requests_payload)
                 except AuthenticationError:
                     pass
-            # ponytail: one silent password login per expiry. Works without 2FA or with a
-            # trusted-device cookie; otherwise it costs one email code and we hand over to
-            # HA's reauth flow. _needs_reauth stops further logins (= more emails) until then.
+            # ponytail: one silent password login per expiry. Works without 2FA, with a
+            # trusted-device cookie or an OTP provider (IMAP); otherwise it costs one email
+            # code and we hand over to HA's reauth flow. _needs_reauth stops further logins
+            # (= more emails) until then.
             try:
-                await self._login()
+                await self._login_with_provider()
             except AuthenticationError:
                 self._needs_reauth = True
                 if self.auth_expired:

@@ -7,11 +7,14 @@ CONF_BASE_URL = "base_url"
 CONF_CARD_ID = "card_id"
 CONF_CUSTOMER_ID = "customer_id"
 CONF_MAX_CHANNELS = "max_channels"
+CONF_IMAP_USERNAME = "imap_username"
+CONF_IMAP_PASSWORD = "imap_password"
 
 # Default values
 DEFAULT_BASE_URL = "https://50five-sbelux.evc-net.com"
 DEFAULT_SCAN_INTERVAL = 30  # seconds
 DEFAULT_MAX_CHANNELS = 1
+IMAP_HOST = "imap.gmail.com"
 ACTION_SETTLE_DELAY_SEC = 3 # Seconds to wait after start/stop/action before refreshing coordinator data
 
 # API endpoints

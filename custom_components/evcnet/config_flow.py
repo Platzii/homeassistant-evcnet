@@ -29,6 +29,8 @@ from .const import (
     CONF_BASE_URL,
     CONF_CARD_ID,
     CONF_CUSTOMER_ID,
+    CONF_IMAP_PASSWORD,
+    CONF_IMAP_USERNAME,
     CONF_MAX_CHANNELS,
     DEFAULT_BASE_URL,
     DEFAULT_MAX_CHANNELS,
@@ -103,6 +105,17 @@ class EvcNetConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data = {**current, **user_input}
             if self._entry and not user_input.get(CONF_PASSWORD):
                 data[CONF_PASSWORD] = current[CONF_PASSWORD]
+            # Optional Google mailbox that supplies the emailed code. A blank password keeps the
+            # saved one; a blank address turns the feature off. Entry updates are merged, so
+            # keys of an existing entry are blanked instead of removed.
+            imap_user = data.get(CONF_IMAP_USERNAME) or ""
+            imap_password = user_input.get(CONF_IMAP_PASSWORD) or (
+                current.get(CONF_IMAP_PASSWORD, "") if imap_user else "")
+            for key, value in ((CONF_IMAP_USERNAME, imap_user), (CONF_IMAP_PASSWORD, imap_password)):
+                if value or key in current:
+                    data[key] = value
+                else:
+                    data.pop(key, None)
             if not validate_url(data[CONF_BASE_URL]):
                 errors["base"] = "invalid_url"
             else:
@@ -148,6 +161,8 @@ class EvcNetConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             schema[vol.Optional(CONF_PASSWORD, default="")] = str
         else:
             schema[vol.Required(CONF_PASSWORD)] = str
+        schema[vol.Optional(CONF_IMAP_USERNAME, default=current.get(CONF_IMAP_USERNAME, ""))] = str
+        schema[vol.Optional(CONF_IMAP_PASSWORD, default="")] = str
         return self.async_show_form(
             step_id=step, data_schema=vol.Schema(schema), errors=errors, description_placeholders=placeholders
         )

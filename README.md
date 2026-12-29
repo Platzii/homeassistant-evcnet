@@ -63,6 +63,15 @@ The session is stored (in Home Assistant's `.storage` folder, not in the config 
 
 After upgrading from 1.0.x, every existing entry asks to re-authenticate once (also on portals without two-factor authentication).
 
+#### Fetch the code automatically from Gmail (IMAP)
+
+If the EVC-net email arrives in a Google mailbox, the integration can read the code itself, both during setup and whenever the session expires, so no re-authentication is needed:
+
+1. In the Google account, enable 2-step verification and create an [app password](https://myaccount.google.com/apppasswords). IMAP access is on by default for Google accounts.
+2. Enter the Gmail address and the app password in the optional **Gmail address** / **Gmail app password** fields (setup, reconfigure or re-authenticate). Clear the address to turn the feature off.
+
+After the login, the integration checks the inbox of `imap.gmail.com` every 5 seconds for up to 8 minutes and uses the newest six-digit code in an email received after the login. If no code is found (or it is rejected), you are asked for it as before. The app password is stored in the config entry like the EVC-net password.
+
 > **Note**: 50five's terms state that login details may not be shared with third parties. This integration only runs locally on your Home Assistant instance, but use it at your own discretion.
 
 A list of known base URLs are:
