@@ -7,7 +7,13 @@
         "data": {
           "base_url": "Base URL",
           "username": "Email",
-          "password": "Password"
+          "password": "Password",
+          "imap_username": "Gmail address for the email code (optional)",
+          "imap_password": "Gmail app password (optional)"
+        },
+        "data_description": {
+          "imap_username": "Read the six-digit code from this Google mailbox over IMAP (imap.gmail.com) instead of typing it. Your EVC-net email must arrive in this mailbox.",
+          "imap_password": "A Google app password (requires 2-step verification and IMAP enabled), not your normal Google password."
         }
       },
       "card_config": {
@@ -24,7 +30,9 @@
         "data": {
           "base_url": "Base URL",
           "username": "Email",
-          "password": "Password (leave blank to keep current)"
+          "password": "Password (leave blank to keep current)",
+          "imap_username": "Gmail address for the email code (optional)",
+          "imap_password": "Gmail app password (leave blank to keep current)"
         }
       },
       "otp": {
@@ -39,7 +47,9 @@
         "description": "Your session expired or the EVC-net portal moved. Check the base URL and submit to log in again; if EVC-net asks for an email code, a new one is sent (ignore any earlier code). Leave the password blank to reuse your saved password.",
         "data": {
           "base_url": "Base URL",
-          "password": "Password (leave blank to keep current)"
+          "password": "Password (leave blank to keep current)",
+          "imap_username": "Gmail address for the email code (optional)",
+          "imap_password": "Gmail app password (leave blank to keep current)"
         }
       }
     },
